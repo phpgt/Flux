@@ -1,3 +1,1240 @@
+// src/DialogHandler.es6
+var DialogHandler = class {
+  constructor(documentObject = globalThis.document) {
+    this.documentObject = documentObject;
+    this.opened = /* @__PURE__ */ new WeakSet();
+    this.returnFocus = /* @__PURE__ */ new WeakMap();
+  }
+  initModal = (dialog) => {
+    if (!(dialog instanceof HTMLDialogElement)) {
+      throw new TypeError('data-flux type "modal" requires a dialog element.');
+    }
+    let returnFocus = this.documentObject.activeElement;
+    queueMicrotask(() => {
+      if (!dialog.isConnected || dialog.ownerDocument !== this.documentObject || this.opened.has(dialog)) return;
+      if (typeof dialog.showModal !== "function") return;
+      if (!dialog.matches(":modal")) {
+        dialog.removeAttribute("open");
+        dialog.showModal();
+        this.returnFocus.set(dialog, returnFocus);
+        dialog.addEventListener("close", this.onClose, { once: true });
+      }
+      this.opened.add(dialog);
+    });
+  };
+  onClose = (event) => {
+    let dialog = event.currentTarget;
+    let target = this.returnFocus.get(dialog);
+    this.returnFocus.delete(dialog);
+    if (target?.isConnected && !dialog.contains(target)) target.focus({ preventScroll: true });
+  };
+};
+
+// src/CssProperties/Clock.es6
+var Clock = class {
+  constructor(windowObject = window) {
+    this.window = windowObject;
+    this.subscribers = /* @__PURE__ */ new Set();
+    this.timer = null;
+  }
+  now() {
+    return new this.window.Date();
+  }
+  subscribe(callback) {
+    this.subscribers.add(callback);
+    this.schedule();
+    return () => {
+      this.subscribers.delete(callback);
+      if (!this.subscribers.size) this.cancel();
+    };
+  }
+  schedule() {
+    if (this.timer !== null || !this.subscribers.size) return;
+    let delay = 1e3 - this.now().getMilliseconds();
+    this.timer = this.window.setTimeout(this.tick, delay);
+  }
+  tick = () => {
+    this.timer = null;
+    for (let callback of this.subscribers) callback();
+    this.schedule();
+  };
+  cancel() {
+    if (this.timer !== null) this.window.clearTimeout(this.timer);
+    this.timer = null;
+  }
+  dispose() {
+    this.cancel();
+    this.subscribers.clear();
+  }
+};
+
+// src/DirectiveParser.es6
+var DirectiveParser = class {
+  static parse(value = "") {
+    let tokens = [];
+    let start = 0;
+    let depth = 0;
+    let quote = null;
+    let escaped = false;
+    for (let index = 0; index < value.length; index++) {
+      let character = value[index];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (character === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (quote) {
+        if (character === quote) quote = null;
+        continue;
+      }
+      if (character === '"' || character === "'") {
+        quote = character;
+        continue;
+      }
+      if (character === "(") depth++;
+      if (character === ")" && --depth < 0) throw new SyntaxError("Unexpected closing Flux connection bracket.");
+      if (/\s/.test(character) && depth === 0) {
+        if (index > start) tokens.push(value.slice(start, index));
+        start = index + 1;
+      }
+    }
+    if (depth || quote || escaped) throw new SyntaxError("Unclosed Flux connection or quoted selector.");
+    if (start < value.length) tokens.push(value.slice(start));
+    return [...new Set(tokens)].map((token) => this.parseToken(token));
+  }
+  static parseToken(token) {
+    if (!token.startsWith("(")) return { names: [token], selector: null };
+    let separator = token.indexOf("@");
+    if (separator < 2 || !token.endsWith(")")) throw new SyntaxError(`Invalid Flux connection: ${token}`);
+    let names = [...new Set(token.slice(1, separator).split(",").map((name) => name.trim()))];
+    let selector = token.slice(separator + 1, -1).trim();
+    if (!selector || names.some((name) => !/^flux-[a-z-]+$/.test(name))) {
+      throw new SyntaxError(`Invalid Flux connection: ${token}`);
+    }
+    return { names, selector };
+  }
+  static has(element, name) {
+    return this.parse(element.dataset["flux"]).some((token) => !token.selector && token.names.includes(name));
+  }
+};
+
+// src/CssProperties/CalendarValues.es6
+var SECONDS_PER_DAY = 86400;
+var MILLISECONDS_PER_DAY = 864e5;
+function calendarValues(date) {
+  let year = date.getFullYear();
+  let monthIndex = date.getMonth();
+  let day = date.getDate();
+  let weekday = (date.getDay() + 6) % 7 + 1;
+  let dayScalar = (date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds()) / SECONDS_PER_DAY;
+  let startOfYear = calendarDay(year, 0, 1);
+  let daysInYear = calendarDay(year + 1, 0, 1) - startOfYear;
+  let daysInMonth = calendarDay(year, monthIndex + 1, 1) - calendarDay(year, monthIndex, 1);
+  return {
+    year,
+    month: monthIndex + 1,
+    day,
+    weekday,
+    "year-scalar": (calendarDay(year, monthIndex, day) - startOfYear + dayScalar) / daysInYear,
+    "month-scalar": (day - 1 + dayScalar) / daysInMonth,
+    "week-scalar": (weekday - 1 + dayScalar) / 7,
+    "day-scalar": dayScalar
+  };
+}
+function calendarDay(year, month, day) {
+  let date = /* @__PURE__ */ new Date(0);
+  date.setUTCFullYear(year, month, day);
+  return date.getTime() / MILLISECONDS_PER_DAY;
+}
+function timeValues(date) {
+  let second = date.getSeconds();
+  let minute = date.getMinutes();
+  let hour = date.getHours() % 12;
+  let secondScalar = second / 60;
+  let minuteScalar = (minute + secondScalar) / 60;
+  return {
+    second,
+    minute,
+    hour,
+    "second-scalar": secondScalar,
+    "minute-scalar": minuteScalar,
+    "hour-scalar": (hour + minuteScalar) / 12
+  };
+}
+
+// src/CssProperties/TimeSource.es6
+var TimeSource = class {
+  constructor(binding) {
+    this.binding = binding;
+    this.unsubscribe = null;
+    this.locale = null;
+    this.formatters = null;
+    this.nameDate = null;
+    this.names = {};
+  }
+  refresh() {
+    let { runtime, name } = this.binding;
+    this.unsubscribe ??= runtime.clock.subscribe(this.binding.requestRefresh);
+    let date = runtime.clock.now();
+    let values = name === "flux-time" ? timeValues(date) : calendarValues(date);
+    for (let [suffix, value] of Object.entries(values)) this.binding.set(suffix, value);
+    if (name === "flux-date") this.writeNames(date);
+  }
+  writeNames(date) {
+    let { element, runtime } = this.binding;
+    let locale = element.closest("[lang]")?.getAttribute("lang") || runtime.window.navigator.language;
+    if (!this.formatters || this.locale !== locale) {
+      this.locale = locale;
+      this.formatters = this.createFormatters(locale);
+      this.nameDate = null;
+    }
+    let day = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    if (this.nameDate !== day) {
+      this.nameDate = day;
+      for (let [suffix, formatter] of Object.entries(this.formatters)) {
+        this.names[suffix] = JSON.stringify(formatter.format(date));
+      }
+    }
+    for (let [suffix, value] of Object.entries(this.names)) this.binding.set(suffix, value);
+  }
+  createFormatters(locale) {
+    let options = {
+      "month-name": { month: "long" },
+      "month-name-short": { month: "short" },
+      "day-name": { weekday: "long" },
+      "day-name-short": { weekday: "short" }
+    };
+    let formatters = {};
+    for (let [name, fields] of Object.entries(options)) {
+      try {
+        formatters[name] = new Intl.DateTimeFormat(locale, { ...fields, calendar: "gregory" });
+      } catch {
+        formatters[name] = new Intl.DateTimeFormat(void 0, { ...fields, calendar: "gregory" });
+      }
+    }
+    return formatters;
+  }
+  stop() {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+  }
+  dispose() {
+    this.stop();
+  }
+};
+
+// src/CssProperties/ControlSource.es6
+var SELECTORS = {
+  "flux-range": 'input[type="range"]',
+  "flux-select": "select",
+  "flux-color": 'input[type="color"]',
+  "flux-field": "input, textarea",
+  "flux-form": "form"
+};
+function findControl(element, name) {
+  let selector = SELECTORS[name];
+  return element.matches(selector) ? element : element.querySelector(selector);
+}
+function scalar(value) {
+  return Math.max(0, Math.min(1, value));
+}
+var ControlSource = class {
+  constructor(binding) {
+    this.binding = binding;
+    this.resolveControl();
+  }
+  resolveControl() {
+    let { element, name, state, runtime } = this.binding;
+    this.control = findControl(element, name);
+    if (this.control && name === "flux-field" && state.initial === void 0) {
+      state.initial = this.valueOf(this.control);
+      state.touched = this.control === runtime.document.activeElement;
+    }
+  }
+  refresh() {
+    this.resolveControl();
+    let { name } = this.binding;
+    let control = this.control;
+    if (!control) {
+      this.binding.clear();
+      return;
+    }
+    switch (name) {
+      case "flux-range":
+        this.range(control);
+        break;
+      case "flux-select":
+        this.select(control);
+        break;
+      case "flux-color":
+        this.binding.set("", control.value);
+        break;
+      case "flux-field":
+        this.field(control);
+        break;
+      case "flux-form":
+        this.form(control);
+        break;
+    }
+  }
+  range(control) {
+    let minimum = control.min === "" ? 0 : Number(control.min);
+    let maximum = control.max === "" ? 100 : Number(control.max);
+    this.binding.set("", maximum > minimum ? scalar((control.valueAsNumber - minimum) / (maximum - minimum)) : 0);
+  }
+  select(control) {
+    let value = control.value.trim();
+    this.binding.set("", value && Number.isFinite(Number(value)) ? Number(value) : null);
+  }
+  field(control) {
+    let { state } = this.binding;
+    let length = control.value.length;
+    let maximum = control.maxLength;
+    let valid = control.validity.valid;
+    this.binding.set("length", length);
+    this.binding.set("empty", Number(length === 0));
+    this.binding.set("valid", Number(valid));
+    this.binding.set("invalid", Number(!valid));
+    this.binding.set("remaining", maximum >= 0 ? Math.max(0, maximum - length) : null);
+    this.binding.set("filled-scalar", maximum >= 0 ? maximum ? scalar(length / maximum) : 0 : null);
+    this.binding.set("too-short", Number(control.validity.tooShort));
+    this.binding.set("pattern-error", Number(control.validity.patternMismatch));
+    this.pair("dirty", "clean", state.dirty);
+    this.pair("touched", "untouched", state.touched);
+    this.pair("changed", "unchanged", this.valueOf(control) !== state.initial);
+  }
+  pair(positive, negative, value) {
+    this.binding.set(positive, Number(Boolean(value)));
+    this.binding.set(negative, Number(!value));
+  }
+  form(control) {
+    let fields = [...control.elements].filter((field) => field.matches("input, select, textarea") && field.willValidate);
+    let valid = fields.filter((field) => field.validity.valid).length;
+    this.binding.set("field-count", fields.length);
+    this.binding.set("valid-count", valid);
+    this.binding.set("invalid-count", fields.length - valid);
+    this.binding.set("all-valid", Number(valid === fields.length));
+    this.binding.set("valid-scalar", fields.length ? valid / fields.length : 1);
+  }
+  valueOf(control) {
+    if (control.matches('input[type="checkbox"], input[type="radio"]')) return control.checked;
+    return control.value;
+  }
+  onEvent(event) {
+    let control = this.control;
+    if (!control) return;
+    if (event.type === "reset" && (control.form === event.target || control === event.target)) {
+      if (!event.defaultPrevented) {
+        this.binding.state.dirty = false;
+        this.binding.state.touched = false;
+      }
+      this.binding.requestRefresh();
+      return;
+    }
+    let radioPeer = control.matches('input[type="radio"]') && event.target.matches?.('input[type="radio"]') && control.name !== "" && control.name === event.target.name && control.form === event.target.form;
+    if (event.target !== control && event.target.form !== control && !radioPeer) return;
+    if (this.binding.name === "flux-field") {
+      if ((event.type === "input" || event.type === "change") && this.valueOf(control) !== this.binding.state.initial) this.binding.state.dirty = true;
+      if (event.type === "focusin" && event.target === control) this.binding.state.touched = true;
+    }
+    this.binding.requestRefresh();
+  }
+  dispose() {
+  }
+};
+
+// src/CssProperties/GeometrySource.es6
+var GeometrySource = class {
+  constructor(binding) {
+    this.binding = binding;
+  }
+  refresh() {
+    let { name, element, runtime } = this.binding;
+    if (name === "flux-visible" || name === "flux-first-visible") {
+      let visible = this.binding.visible;
+      if (visible) this.binding.state.entered = true;
+      this.binding.set("", Number(name === "flux-visible" ? visible : Boolean(this.binding.state.entered)));
+      return;
+    }
+    if (name === "flux-truncated") {
+      let style = runtime.window.getComputedStyle(element);
+      let x = style.overflowX !== "visible" && element.scrollWidth > element.clientWidth;
+      let y = style.overflowY !== "visible" && element.scrollHeight > element.clientHeight;
+      this.binding.set("", Number(x || y));
+      this.binding.set("x", Number(x));
+      this.binding.set("y", Number(y));
+      return;
+    }
+    if (name === "flux-pointer-global") {
+      this.setPointerAxis("x", runtime.pointer.x, runtime.window.innerWidth);
+      this.setPointerAxis("y", runtime.pointer.y, runtime.window.innerHeight);
+      return;
+    }
+    let rectangle = element.getBoundingClientRect();
+    if (name === "flux-pointer") {
+      this.setPointerAxis("x", runtime.pointer.x - rectangle.left, rectangle.width);
+      this.setPointerAxis("y", runtime.pointer.y - rectangle.top, rectangle.height);
+    } else {
+      let box = this.binding.resizeEntry?.borderBoxSize?.[0];
+      let vertical = box && runtime.window.getComputedStyle(element).writingMode.startsWith("vertical");
+      this.binding.set("x", box ? vertical ? box.blockSize : box.inlineSize : rectangle.width);
+      this.binding.set("y", box ? vertical ? box.inlineSize : box.blockSize : rectangle.height);
+    }
+  }
+  setPointerAxis(axis, position, size) {
+    let pixels = Math.max(0, Math.min(position, size));
+    this.binding.set(`${axis}-raw-px`, position);
+    this.binding.set(axis, size > 0 ? scalar(pixels / size) : 0);
+    this.binding.set(`${axis}-px`, pixels);
+  }
+  dispose() {
+  }
+};
+
+// src/CssProperties/Palette.es6
+function hex(channels) {
+  return "#" + channels.map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("");
+}
+function brightness([red, green, blue]) {
+  return (red * 0.2126 + green * 0.7152 + blue * 0.0722) / 255;
+}
+function extractPalette(pixels) {
+  let buckets = /* @__PURE__ */ new Map();
+  let total = [0, 0, 0];
+  let count = 0;
+  for (let offset = 0; offset < pixels.length; offset += 4) {
+    if (pixels[offset + 3] < 128) continue;
+    let colour = [...pixels.slice(offset, offset + 3)];
+    let key = colour.map((channel) => Math.floor(channel / 16)).join(",");
+    let bucket = buckets.get(key) ?? { count: 0, sum: [0, 0, 0] };
+    bucket.count++;
+    for (let channel = 0; channel < 3; channel++) {
+      bucket.sum[channel] += colour[channel];
+      total[channel] += colour[channel];
+    }
+    buckets.set(key, bucket);
+    count++;
+  }
+  if (!count) return null;
+  let colours = [...buckets.values()].map((bucket) => ({
+    count: bucket.count,
+    channels: bucket.sum.map((channel) => channel / bucket.count)
+  }));
+  let dominant = colours.reduce((best, colour) => colour.count > best.count ? colour : best);
+  let darkest = null;
+  let lightest = null;
+  let accent = dominant;
+  let greatestChroma = 0;
+  for (let colour of colours) {
+    let light = brightness(colour.channels);
+    let chroma = Math.max(...colour.channels) - Math.min(...colour.channels);
+    if (chroma > greatestChroma) {
+      greatestChroma = chroma;
+      accent = colour;
+    }
+    if (light > 0.04 && (!darkest || light < brightness(darkest.channels))) darkest = colour;
+    if (light < 0.96 && (!lightest || light > brightness(lightest.channels))) lightest = colour;
+  }
+  let average = total.map((channel) => channel / count);
+  return {
+    "": hex(dominant.channels),
+    accent: hex(accent.channels),
+    dark: hex((darkest ?? dominant).channels),
+    light: hex((lightest ?? dominant).channels),
+    average: hex(average),
+    temp: (average[0] - average[2]) / 255
+  };
+}
+
+// src/CssProperties/PaletteSource.es6
+var PaletteSource = class _PaletteSource {
+  static SAMPLE_SIZE = 16;
+  static VIDEO_INTERVAL = 250;
+  constructor(binding) {
+    this.binding = binding;
+    this.media = null;
+    this.context = null;
+    this.frame = null;
+    this.lastSample = -Infinity;
+    this.sampledSource = null;
+    this.failedSource = null;
+    this.generation = 0;
+    this.pending = false;
+  }
+  refresh() {
+    let element = this.binding.element;
+    let media = element.matches("img, video") ? element : element.querySelector("img, video");
+    if (media !== this.media) {
+      this.stop();
+      this.media = media;
+      this.sampledSource = null;
+      this.failedSource = null;
+      this.context = null;
+      this.binding.clear();
+    }
+    if (!media || !this.binding.active) {
+      this.stop();
+      return;
+    }
+    let source = media.currentSrc || media.src;
+    if (this.failedSource === source) return;
+    if (media.tagName === "IMG") {
+      if (!media.complete || !media.naturalWidth || this.sampledSource === source || this.pending) return;
+      this.sampleImage(source);
+      return;
+    }
+    let now = this.binding.runtime.window.performance.now();
+    if (media.readyState >= 2 && now - this.lastSample >= _PaletteSource.VIDEO_INTERVAL) {
+      this.sample(media, source);
+      this.lastSample = now;
+    }
+    if (!media.paused && this.frame === null && media.requestVideoFrameCallback) {
+      this.frame = media.requestVideoFrameCallback(() => {
+        this.frame = null;
+        this.binding.requestRefresh();
+      });
+    }
+  }
+  async sampleImage(source) {
+    let generation = this.generation;
+    let media = this.media;
+    this.pending = true;
+    let bitmap;
+    try {
+      let createBitmap = this.binding.runtime.window.createImageBitmap;
+      if (createBitmap) {
+        try {
+          bitmap = await createBitmap(media, { resizeWidth: 16, resizeHeight: 16 });
+        } catch {
+        }
+      }
+      if (generation !== this.generation || (media.currentSrc || media.src) !== source) return;
+      this.sample(bitmap ?? media, source);
+      this.sampledSource = source;
+    } finally {
+      bitmap?.close();
+      if (generation === this.generation) {
+        this.pending = false;
+        if ((media.currentSrc || media.src) !== source) this.binding.requestRefresh();
+      }
+    }
+  }
+  sample(media, source) {
+    try {
+      if (!this.context) {
+        let canvas = this.binding.runtime.document.createElement("canvas");
+        canvas.width = canvas.height = _PaletteSource.SAMPLE_SIZE;
+        this.context = canvas.getContext("2d", { willReadFrequently: true });
+      }
+      if (!this.context) {
+        this.failedSource = source;
+        return;
+      }
+      this.context.drawImage(media, 0, 0, 16, 16);
+      let palette = extractPalette(this.context.getImageData(0, 0, 16, 16).data);
+      if (palette) {
+        for (let [name, value] of Object.entries(palette)) this.binding.set(name, value);
+      } else this.binding.clear();
+    } catch {
+      this.failedSource = source;
+      this.context = null;
+      this.binding.clear();
+    }
+  }
+  onEvent(event) {
+    if (event.target !== this.media) return;
+    if (event.type === "seeked" || event.type === "loadeddata") this.lastSample = -Infinity;
+    if (event.type === "load") {
+      this.sampledSource = null;
+      this.failedSource = null;
+    }
+    if (event.type === "error" || event.type === "emptied") {
+      this.sampledSource = null;
+      this.binding.clear();
+    }
+    if (this.binding.active) this.binding.requestRefresh();
+  }
+  stop() {
+    if (this.frame !== null) this.media?.cancelVideoFrameCallback?.(this.frame);
+    this.frame = null;
+    this.generation++;
+    this.pending = false;
+  }
+  dispose() {
+    this.stop();
+  }
+};
+
+// src/CssProperties/ScrollSource.es6
+var ScrollSource = class {
+  constructor(binding) {
+    this.binding = binding;
+    this.observed = /* @__PURE__ */ new Map();
+  }
+  refresh() {
+    let { element, runtime, name } = this.binding;
+    let { document: document2, window: window2 } = runtime;
+    let page = document2.scrollingElement ?? document2.documentElement;
+    let roots = /* @__PURE__ */ new Set([element]);
+    if (name === "flux-scroll") {
+      let container = element === document2.body || element === document2.documentElement ? page : element;
+      roots.add(container);
+      let style = window2.getComputedStyle(container);
+      let reversedX = style.direction === "rtl";
+      let reversedY = false;
+      if (style.display.includes("flex")) {
+        if (style.flexDirection === "row-reverse") reversedX = !reversedX;
+        reversedY = style.flexDirection === "column-reverse";
+      }
+      for (let [axis, offset, extent, viewport] of [
+        ["x", container.scrollLeft, container.scrollWidth, container.clientWidth],
+        ["y", container.scrollTop, container.scrollHeight, container.clientHeight]
+      ]) {
+        let range = extent - viewport;
+        let direction = (axis === "x" ? reversedX : reversedY) ? -1 : 1;
+        this.binding.set(axis, range > 0 ? Math.max(0, Math.min(1, direction * offset / range)) : 0);
+        this.binding.set(`${axis}-px`, offset);
+      }
+    } else {
+      let rectangle = element.getBoundingClientRect();
+      for (let [axis, start, size, border, client] of [
+        ["x", "left", "width", "clientLeft", "clientWidth"],
+        ["y", "top", "height", "clientTop", "clientHeight"]
+      ]) {
+        let container = this.scrollParent(axis);
+        let origin = 0;
+        let length = document2.documentElement[client] || window2[axis === "x" ? "innerWidth" : "innerHeight"];
+        if (container) {
+          let box = container.getBoundingClientRect();
+          origin = box[start] + container[border];
+          length = container[client];
+        }
+        roots.add(container ?? page);
+        let distance = length + rectangle[size];
+        let progress = distance > 0 ? (origin + length - rectangle[start]) / distance : 0;
+        this.binding.set(axis, progress);
+        this.binding.set(`${axis}-inverse`, 1 - progress);
+        this.binding.set(`${axis}-midway`, 1 - Math.abs(2 * progress - 1));
+      }
+    }
+    let wanted = new Set(roots);
+    for (let root of roots) for (let child of root.children) wanted.add(child);
+    for (let [element2, unsubscribe] of this.observed) {
+      if (wanted.has(element2)) continue;
+      unsubscribe();
+      this.observed.delete(element2);
+    }
+    for (let element2 of wanted) {
+      if (!this.observed.has(element2)) this.observed.set(element2, runtime.observeResize(element2, this.binding.requestRefresh));
+    }
+  }
+  scrollParent(axis) {
+    let { element, runtime } = this.binding;
+    for (let parent = element.parentElement; parent && parent !== runtime.document.documentElement; parent = parent.parentElement) {
+      if (parent === runtime.document.body) break;
+      let style = runtime.window.getComputedStyle(parent);
+      if (/^(auto|scroll|hidden|overlay)$/.test(style[axis === "x" ? "overflowX" : "overflowY"])) return parent;
+    }
+    return null;
+  }
+  dispose() {
+    for (let unsubscribe of this.observed.values()) unsubscribe();
+    this.observed.clear();
+  }
+};
+
+// src/CssProperties/SourceRegistry.es6
+var CSS_SOURCES = Object.freeze({
+  "flux-time": { source: TimeSource },
+  "flux-date": { source: TimeSource, properties: { "day-scalar": "--flux-day-scalar" } },
+  "flux-pointer": { source: GeometrySource, pointer: true, resize: true },
+  "flux-pointer-global": { source: GeometrySource, pointer: true },
+  "flux-size": { source: GeometrySource, resize: true },
+  "flux-visible": { source: GeometrySource, always: true },
+  "flux-first-visible": { source: GeometrySource, always: true },
+  "flux-scroll": { source: ScrollSource, scroll: true, always: true },
+  "flux-scroll-progress": {
+    source: ScrollSource,
+    scroll: true,
+    always: true,
+    properties: { "x-midway": "--flux-scroll-midway-x", "y-midway": "--flux-scroll-midway-y" }
+  },
+  "flux-range": { source: ControlSource, always: true },
+  "flux-select": { source: ControlSource, always: true },
+  "flux-color": { source: ControlSource, always: true },
+  "flux-field": { source: ControlSource, always: true },
+  "flux-form": { source: ControlSource, always: true },
+  "flux-palette": { source: PaletteSource },
+  "flux-truncated": { source: GeometrySource, resize: true }
+});
+
+// src/CssProperties/ConnectionResolver.es6
+var ConnectionResolver = class {
+  constructor(documentObject, logger) {
+    this.document = documentObject;
+    this.logger = logger;
+    this.declarations = /* @__PURE__ */ new WeakMap();
+    this.selectors = /* @__PURE__ */ new Map();
+  }
+  begin() {
+    this.selectors.clear();
+  }
+  resolve(element) {
+    let value = element.dataset["flux"];
+    let cached = this.declarations.get(element);
+    if (!cached || cached.value !== value) {
+      cached = { value, tokens: DirectiveParser.parse(value) };
+      this.declarations.set(element, cached);
+    }
+    let sources = /* @__PURE__ */ new Map();
+    for (let { names, selector } of cached.tokens) {
+      let destinations = selector ? this.find(selector) : [];
+      for (let name of names) {
+        if (!Object.hasOwn(CSS_SOURCES, name)) continue;
+        if (!sources.has(name)) sources.set(name, /* @__PURE__ */ new Set());
+        for (let destination of destinations) sources.get(name).add(destination);
+      }
+    }
+    return sources;
+  }
+  find(selector) {
+    if (this.selectors.has(selector)) return this.selectors.get(selector);
+    let elements = [];
+    try {
+      elements = this.document.querySelectorAll(selector);
+    } catch (error) {
+      this.logger.error(`Invalid Flux connection selector: ${selector}`, error);
+    }
+    this.selectors.set(selector, elements);
+    return elements;
+  }
+};
+
+// src/DomPath.es6
+var DomPath = class {
+  static getXPathForElement(element, context) {
+    if (!element) {
+      return null;
+    }
+    let xpath = "";
+    if (context instanceof Document) {
+      context = context.documentElement;
+    }
+    if (!context) {
+      context = element.ownerDocument?.documentElement;
+    }
+    if (!context) {
+      return null;
+    }
+    while (element && element !== context) {
+      let pos = 0;
+      let sibling = element;
+      while (sibling) {
+        if (sibling.nodeName === element.nodeName) {
+          pos += 1;
+        }
+        sibling = sibling.previousElementSibling;
+      }
+      xpath = `./${element.nodeName}[${pos}]/${xpath}`;
+      element = element.parentElement;
+    }
+    if (element !== context) {
+      return null;
+    }
+    return xpath.replace(/\/$/, "");
+  }
+  static findInDocument(document2, path) {
+    return this.find(document2, document2.documentElement, path);
+  }
+  static findInContext(context, path) {
+    if (!path) {
+      return null;
+    }
+    return this.find(context.ownerDocument, context, path);
+  }
+  static find(document2, context, path) {
+    if (!path) {
+      return null;
+    }
+    return document2.evaluate(
+      path,
+      context,
+      null,
+      XPathResult.FIRST_ORDERED_NODE_TYPE,
+      null
+    ).singleNodeValue;
+  }
+};
+
+// src/CssProperties/FrameScheduler.es6
+var FrameScheduler = class {
+  constructor(windowObject = window, logger = console) {
+    this.window = windowObject;
+    this.logger = logger;
+    this.reads = /* @__PURE__ */ new Set();
+    this.writes = /* @__PURE__ */ new Set();
+    this.frame = null;
+    this.flushing = false;
+    this.onVisibility = () => {
+      if (this.window.document.hidden) this.cancel();
+      else this.schedule();
+    };
+    this.window.document.addEventListener("visibilitychange", this.onVisibility);
+  }
+  measure(callback) {
+    this.reads.add(callback);
+    this.schedule();
+  }
+  write(callback) {
+    this.writes.add(callback);
+    this.schedule();
+  }
+  forget(callback) {
+    this.reads.delete(callback);
+    this.writes.delete(callback);
+  }
+  schedule() {
+    if (this.frame !== null || this.flushing || this.window.document.hidden) return;
+    if (!this.reads.size && !this.writes.size) return;
+    this.frame = this.window.requestAnimationFrame(this.flush);
+  }
+  flush = () => {
+    this.frame = null;
+    this.flushing = true;
+    this.run(this.reads);
+    this.run(this.writes);
+    this.flushing = false;
+    this.schedule();
+  };
+  run(queue) {
+    let callbacks = [...queue];
+    queue.clear();
+    for (let callback of callbacks) {
+      try {
+        callback();
+      } catch (error) {
+        this.logger.error("Error updating Flux CSS properties:", error);
+      }
+    }
+  }
+  cancel() {
+    if (this.frame !== null) this.window.cancelAnimationFrame(this.frame);
+    this.frame = null;
+  }
+  dispose() {
+    this.cancel();
+    this.reads.clear();
+    this.writes.clear();
+    this.window.document.removeEventListener("visibilitychange", this.onVisibility);
+  }
+};
+
+// src/CssProperties/PropertyWriter.es6
+var PropertyWriter = class {
+  constructor(scheduler, logger = console) {
+    this.scheduler = scheduler;
+    this.logger = logger;
+    this.targets = /* @__PURE__ */ new Map();
+    this.pending = /* @__PURE__ */ new Set();
+    this.ownership = /* @__PURE__ */ new Map();
+  }
+  set(owner, element, name, value) {
+    let properties = this.targets.get(element);
+    if (!properties) this.targets.set(element, properties = /* @__PURE__ */ new Map());
+    let property = properties.get(name);
+    if (!property) {
+      property = {
+        element,
+        name,
+        owners: /* @__PURE__ */ new Map(),
+        original: element.style.getPropertyValue(name),
+        priority: element.style.getPropertyPriority(name),
+        written: null
+      };
+      properties.set(name, property);
+    }
+    let actual = element.style.getPropertyValue(name);
+    if (property.written !== null && property.written !== actual) {
+      property.original = actual;
+      property.priority = element.style.getPropertyPriority(name);
+      property.written = null;
+    }
+    if (!property.owners.has(owner) && property.owners.size) {
+      this.logger.warn(`Conflicting Flux CSS sources for ${name}; the first binding takes precedence.`, element);
+    }
+    let next = value === null ? "" : String(value);
+    if (property.owners.get(owner) === next && property.written === element.style.getPropertyValue(name)) return;
+    property.owners.set(owner, next);
+    let owned = this.ownership.get(owner);
+    if (!owned) this.ownership.set(owner, owned = /* @__PURE__ */ new Set());
+    owned.add(property);
+    this.pending.add(property);
+    this.scheduler.write(this.flush);
+  }
+  flush = () => {
+    for (let property of this.pending) this.writeProperty(property);
+    this.pending.clear();
+  };
+  writeProperty(property) {
+    let value = property.owners.size ? property.owners.values().next().value : property.original;
+    let priority = property.owners.size ? "" : property.priority;
+    if (property.element.style.getPropertyValue(property.name) !== value || property.element.style.getPropertyPriority(property.name) !== priority) {
+      property.element.style.setProperty(property.name, value, priority);
+    }
+    property.written = value;
+    if (!property.owners.size) {
+      let properties = this.targets.get(property.element);
+      properties?.delete(property.name);
+      if (!properties?.size) this.targets.delete(property.element);
+    }
+  }
+  release(owner, element = null) {
+    let owned = this.ownership.get(owner);
+    if (!owned) return;
+    for (let property of owned) {
+      if (element && property.element !== element) continue;
+      property.owners.delete(owner);
+      owned.delete(property);
+      if (property.owners.size) this.pending.add(property);
+      else {
+        this.pending.delete(property);
+        this.writeProperty(property);
+      }
+    }
+    if (!owned.size) this.ownership.delete(owner);
+    if (this.pending.size) this.scheduler.write(this.flush);
+    else this.scheduler.forget(this.flush);
+  }
+  dispose() {
+    for (let properties of this.targets.values()) {
+      for (let property of properties.values()) {
+        property.owners.clear();
+        this.pending.add(property);
+      }
+    }
+    this.flush();
+    this.targets.clear();
+    this.ownership.clear();
+    this.scheduler.forget(this.flush);
+  }
+};
+
+// src/CssProperties/ObserverHub.es6
+var ObserverHub = class {
+  constructor(createObserver) {
+    this.createObserver = createObserver;
+    this.subscriptions = /* @__PURE__ */ new Map();
+    this.observer = null;
+  }
+  observe(element, callback) {
+    if (!this.observer) this.observer = this.createObserver(this.dispatch);
+    let subscription = this.subscriptions.get(element);
+    if (!subscription) {
+      subscription = { callbacks: /* @__PURE__ */ new Set(), entry: null };
+      this.subscriptions.set(element, subscription);
+      this.observer.observe(element);
+    }
+    subscription.callbacks.add(callback);
+    if (subscription.entry) callback(subscription.entry);
+    return () => {
+      subscription.callbacks.delete(callback);
+      if (subscription.callbacks.size) return;
+      this.observer.unobserve(element);
+      this.subscriptions.delete(element);
+    };
+  }
+  dispatch = (entries) => {
+    for (let entry of entries) {
+      let subscription = this.subscriptions.get(entry.target);
+      if (!subscription) continue;
+      subscription.entry = entry;
+      for (let callback of [...subscription.callbacks]) callback(entry);
+    }
+  };
+  dispose() {
+    this.observer?.disconnect();
+    this.subscriptions.clear();
+    this.observer = null;
+  }
+};
+
+// src/CssProperties/Binding.es6
+var Binding = class {
+  constructor(runtime, element, name, definition, state = {}) {
+    this.runtime = runtime;
+    this.element = element;
+    this.name = name;
+    this.definition = definition;
+    this.state = state;
+    this.values = /* @__PURE__ */ new Map();
+    this.destinations = /* @__PURE__ */ new Map();
+    this.source = new definition.source(this);
+    this.disposed = false;
+    this.visible = false;
+    this.resizeEntry = null;
+    this.offVisibility = runtime.observeVisibility(element, (visible) => {
+      this.visible = visible;
+      this.requestRefresh();
+    });
+    this.offResize = definition.resize ? runtime.observeResize(element, (entry) => {
+      this.resizeEntry = entry;
+      this.requestRefresh();
+    }) : null;
+    this.requestRefresh();
+  }
+  get active() {
+    if (this.runtime.document.hidden) return false;
+    if (this.visible) return true;
+    for (let target of this.destinations.values()) if (target.visible) return true;
+    return false;
+  }
+  requestRefresh = () => {
+    if (!this.disposed) this.runtime.scheduler.measure(this.refresh);
+  };
+  refresh = () => {
+    if (this.disposed || !this.element.isConnected) return;
+    if (this.definition.always || this.active) this.source.refresh();
+    else this.source.stop?.();
+  };
+  set(suffix, value) {
+    if (typeof value === "number") {
+      if (!Number.isFinite(value)) value = 0;
+      value = Math.round(value * 1e4) / 1e4;
+    }
+    let name = this.definition.properties?.[suffix] ?? `--${this.name}${suffix ? "-" + suffix : ""}`;
+    this.values.set(name, value);
+    this.runtime.writer.set(this, this.element, name, value);
+    for (let destination of this.destinations.keys()) this.runtime.writer.set(this, destination, name, value);
+  }
+  connect(elements) {
+    for (let [element, target] of this.destinations) {
+      if (elements.has(element)) continue;
+      target.dispose();
+      this.destinations.delete(element);
+      this.runtime.writer.release(this, element);
+    }
+    for (let element of elements) {
+      if (element === this.element || this.destinations.has(element)) continue;
+      let target = { visible: false, dispose: () => {
+      } };
+      this.destinations.set(element, target);
+      target.dispose = this.runtime.observeVisibility(element, (visible) => {
+        target.visible = visible;
+        this.requestRefresh();
+      });
+      for (let [name, value] of this.values) this.runtime.writer.set(this, element, name, value);
+    }
+  }
+  clear() {
+    this.values.clear();
+    this.runtime.writer.release(this);
+  }
+  dispose() {
+    this.disposed = true;
+    this.runtime.scheduler.forget(this.refresh);
+    this.source.dispose();
+    this.offVisibility();
+    this.offResize?.();
+    for (let target of this.destinations.values()) target.dispose();
+    this.destinations.clear();
+    this.clear();
+  }
+};
+
+// src/CssProperties/Runtime.es6
+var CONTROL_EVENTS = ["input", "change", "focusin", "reset", "invalid"];
+var MEDIA_EVENTS = ["load", "loadeddata", "timeupdate", "play", "pause", "seeked", "error", "emptied"];
+var POINTER_EVENTS = ["pointerdown", "pointermove"];
+var CssPropertyRuntime = class {
+  constructor(documentObject = document, logger = console) {
+    this.document = documentObject;
+    this.window = documentObject.defaultView;
+    this.logger = logger;
+    this.scheduler = new FrameScheduler(this.window, logger);
+    this.writer = new PropertyWriter(this.scheduler, logger);
+    this.clock = new Clock(this.window);
+    this.bindings = /* @__PURE__ */ new Map();
+    this.connections = new ConnectionResolver(documentObject, logger);
+    this.history = /* @__PURE__ */ new WeakMap();
+    this.pointer = { x: 0, y: 0 };
+    this.listeners = [];
+    this.pointerAttached = false;
+    this.intersections = this.window.IntersectionObserver ? new ObserverHub((callback) => new this.window.IntersectionObserver(callback)) : null;
+    this.resizes = this.window.ResizeObserver ? new ObserverHub((callback) => new this.window.ResizeObserver(callback)) : null;
+    this.mutations = new this.window.MutationObserver((records) => {
+      if (records.some((record) => record.type !== "attributes" || record.attributeName !== "style")) this.synchronise();
+    });
+    this.mutations.observe(documentObject.documentElement, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true
+    });
+    for (let name of [...CONTROL_EVENTS, ...MEDIA_EVENTS]) this.listen(documentObject, name, this.onEvent, true);
+    this.listen(documentObject, "visibilitychange", this.onVisibility);
+    this.listen(documentObject, "flux:before-render", this.beforeRender);
+    this.listen(documentObject, "flux:after-render", this.synchronise);
+    this.listen(this.window, "resize", this.refreshGeometry);
+    this.listen(documentObject, "scroll", this.onScroll, true);
+    this.document.fonts?.ready.then(() => {
+      if (!this.disposed) this.refreshAll();
+    });
+    if (this.document.fonts) this.listen(this.document.fonts, "loadingdone", this.refreshAll);
+  }
+  listen(target, name, callback, capture = false) {
+    target.addEventListener(name, callback, { passive: true, capture });
+    this.listeners.push(() => target.removeEventListener(name, callback, capture));
+  }
+  observeVisibility(element, callback) {
+    if (element === this.document.documentElement || !this.intersections) {
+      callback(true);
+      return () => {
+      };
+    }
+    return this.intersections.observe(element, (entry) => callback(entry.isIntersecting && entry.intersectionRatio > 0));
+  }
+  observeResize(element, callback) {
+    return this.resizes?.observe(element, callback) ?? (() => {
+    });
+  }
+  synchronise = () => {
+    if (this.disposed) return;
+    this.connections.begin();
+    let elements = new Set(this.document.querySelectorAll("[data-flux]"));
+    for (let [element, bindings] of this.bindings) {
+      if (elements.has(element)) continue;
+      for (let binding of bindings.values()) binding.dispose();
+      this.bindings.delete(element);
+    }
+    for (let element of elements) this.syncElement(element);
+    this.syncPointerListener();
+  };
+  syncElement(element) {
+    if (!element.isConnected || element.ownerDocument !== this.document) return;
+    let wanted;
+    try {
+      wanted = this.connections.resolve(element);
+    } catch (error) {
+      this.logger.error("Invalid Flux CSS declaration:", error);
+      return;
+    }
+    let bindings = this.bindings.get(element) ?? /* @__PURE__ */ new Map();
+    for (let [name, binding] of bindings) {
+      if (wanted.has(name)) continue;
+      binding.dispose();
+      bindings.delete(name);
+    }
+    for (let [name, destinations] of wanted) {
+      let binding = bindings.get(name);
+      if (!binding) {
+        binding = new Binding(this, element, name, CSS_SOURCES[name], this.history.get(element)?.get(name));
+        bindings.set(name, binding);
+      }
+      binding.connect(destinations);
+      binding.requestRefresh();
+    }
+    if (bindings.size) this.bindings.set(element, bindings);
+    else this.bindings.delete(element);
+    this.history.delete(element);
+  }
+  forEach(callback) {
+    for (let bindings of this.bindings.values()) for (let binding of bindings.values()) callback(binding);
+  }
+  refreshAll = () => this.forEach((binding) => binding.requestRefresh());
+  refreshGeometry = () => this.forEach((binding) => {
+    if (!binding.definition.always || binding.definition.scroll) binding.requestRefresh();
+  });
+  refreshPointers = () => this.forEach((binding) => {
+    if (binding.definition.pointer && binding.active) binding.requestRefresh();
+  });
+  onScroll = () => {
+    this.refreshPointers();
+    this.forEach((binding) => {
+      if (binding.definition.scroll) binding.requestRefresh();
+    });
+  };
+  onVisibility = () => {
+    if (this.document.hidden) this.forEach((binding) => binding.source.stop?.());
+    else this.refreshAll();
+  };
+  onPointer = (event) => {
+    if (this.pointer.x === event.clientX && this.pointer.y === event.clientY) return;
+    this.pointer = { x: event.clientX, y: event.clientY };
+    this.refreshPointers();
+  };
+  syncPointerListener() {
+    let needed = false;
+    this.forEach((binding) => {
+      if (binding.definition.pointer) needed = true;
+    });
+    if (needed === this.pointerAttached) return;
+    this.pointerAttached = needed;
+    for (let name of POINTER_EVENTS) {
+      if (needed) this.window.addEventListener(name, this.onPointer, { passive: true });
+      else this.window.removeEventListener(name, this.onPointer);
+    }
+  }
+  onEvent = (event) => {
+    if (event.type === "load") this.refreshGeometry();
+    if (event.type === "reset") {
+      queueMicrotask(() => {
+        if (!event.defaultPrevented && !this.disposed) this.forEach((binding) => binding.source.onEvent?.(event));
+      });
+      return;
+    }
+    this.forEach((binding) => binding.source.onEvent?.(event));
+  };
+  beforeRender = (event) => {
+    let { updates, navigation = false } = event.detail;
+    for (let update of updates) {
+      if (navigation) {
+        this.forEach((binding) => {
+          if (update.existingElement.contains(binding.element)) {
+            for (let key of Object.keys(binding.state)) delete binding.state[key];
+          }
+        });
+        continue;
+      }
+      if (!update.newElement || update.mode === "attributes") continue;
+      this.forEach((binding) => this.preserveHistory(binding, update));
+    }
+  };
+  preserveHistory(binding, update) {
+    let { element, name, state } = binding;
+    if (!update.existingElement.contains(element)) return;
+    if (update.mode === "inner" && element === update.existingElement) return;
+    let replacement;
+    if (element === update.existingElement) replacement = update.newElement;
+    else if (element.id) {
+      replacement = [...update.newElement.querySelectorAll("[id]")].find((candidate) => candidate.id === element.id);
+    } else {
+      let path = DomPath.getXPathForElement(element, update.existingElement);
+      replacement = DomPath.findInContext(update.newElement, path);
+    }
+    if (!replacement || replacement.tagName !== element.tagName) return;
+    let history2 = this.history.get(replacement) ?? /* @__PURE__ */ new Map();
+    history2.set(name, { ...state });
+    this.history.set(replacement, history2);
+  }
+  dispose() {
+    this.disposed = true;
+    this.mutations.disconnect();
+    this.forEach((binding) => binding.dispose());
+    this.bindings.clear();
+    this.connections.begin();
+    for (let name of POINTER_EVENTS) this.window.removeEventListener(name, this.onPointer);
+    for (let remove of this.listeners) remove();
+    this.intersections?.dispose();
+    this.resizes?.dispose();
+    this.writer.dispose();
+    this.clock.dispose();
+    this.scheduler.dispose();
+  }
+};
+
 // src/Style.es6
 var Style = class {
   element;
@@ -15,7 +1252,7 @@ var Style = class {
   }
 };
 var CSS_CONTENT = `
-[data-flux="autosave"] {
+[data-flux~="autosave"] {
 	display: none;
 }
 
@@ -109,62 +1346,6 @@ var ElementEventMapper = class {
       mapObj[type].push(listener);
     }
   };
-};
-
-// src/DomPath.es6
-var DomPath = class {
-  static getXPathForElement(element, context) {
-    if (!element) {
-      return null;
-    }
-    let xpath = "";
-    if (context instanceof Document) {
-      context = context.documentElement;
-    }
-    if (!context) {
-      context = element.ownerDocument?.documentElement;
-    }
-    if (!context) {
-      return null;
-    }
-    while (element && element !== context) {
-      let pos = 0;
-      let sibling = element;
-      while (sibling) {
-        if (sibling.nodeName === element.nodeName) {
-          pos += 1;
-        }
-        sibling = sibling.previousElementSibling;
-      }
-      xpath = `./${element.nodeName}[${pos}]/${xpath}`;
-      element = element.parentElement;
-    }
-    if (element !== context) {
-      return null;
-    }
-    return xpath.replace(/\/$/, "");
-  }
-  static findInDocument(document2, path) {
-    return this.find(document2, document2.documentElement, path);
-  }
-  static findInContext(context, path) {
-    if (!path) {
-      return null;
-    }
-    return this.find(context.ownerDocument, context, path);
-  }
-  static find(document2, context, path) {
-    if (!path) {
-      return null;
-    }
-    return document2.evaluate(
-      path,
-      context,
-      null,
-      XPathResult.FIRST_ORDERED_NODE_TYPE,
-      null
-    ).singleNodeValue;
-  }
 };
 
 // src/UpdateTargetRegistry.es6
@@ -275,7 +1456,7 @@ var FocusStateManager = class {
     if ("checked" in elementState && elementToActivate instanceof HTMLInputElement) {
       elementToActivate.checked = elementState.checked;
     }
-    elementToActivate.focus();
+    elementToActivate.focus({ preventScroll: true });
     if (elementState.selection && elementToActivate.setSelectionRange) {
       elementToActivate.setSelectionRange(
         elementState.selection[0],
@@ -316,7 +1497,7 @@ var FocusStateManager = class {
     if (!newActiveElement) {
       return;
     }
-    newActiveElement.focus();
+    newActiveElement.focus({ preventScroll: true });
   }
   focusMarkedAutofocusElements() {
     document.querySelectorAll("[data-flux-autofocus]").forEach((autofocusElement) => {
@@ -401,10 +1582,12 @@ var NavigationController = class {
       {
         action: "clickLink",
         errorPrefix: "Link fetch error",
-        scrollX: 0,
-        scrollY: 0,
+        scrollX: scrollState.preserve ? scrollState.x : 0,
+        scrollY: scrollState.preserve ? scrollState.y : 0,
+        preserveScroll: scrollState.preserve,
         scrollBehavior: scrollState.behavior,
-        scrollPath: scrollState.path
+        scrollPath: scrollState.path,
+        targetSelector: link.closest("[data-flux-target]")?.dataset.fluxTarget
       },
       onDocument,
       this.getLinkWaitingTargets(link)
@@ -428,6 +1611,7 @@ var NavigationController = class {
     for (let { element: waitingElement, className } of waitingTargets) {
       waitingElement?.classList?.add(className);
     }
+    historyState.updateHistory = element?.closest?.("[data-flux-history]")?.dataset.fluxHistory !== "false";
     try {
       return await this.requestDocument(url, requestOptions, historyState, onDocument, true);
     } catch (error) {
@@ -494,7 +1678,7 @@ var NavigationController = class {
       }
       let html = await response.text();
       let document2 = this.parser.parseFromString(html, "text/html");
-      if (historyState.action) {
+      if (historyState.action && historyState.updateHistory !== false) {
         this.storeScrollPositionForCurrentEntry(historyState);
         this.historyObject.pushState(
           this.createHistoryState(historyState),
@@ -517,6 +1701,8 @@ var NavigationController = class {
     let state = {
       action: historyState.action
     };
+    if (historyState.targetSelector) state.fluxTargetSelector = historyState.targetSelector;
+    if (historyState.preserveScroll) state.fluxScrollPreserve = true;
     if (Number.isFinite(historyState.scrollY)) {
       state.fluxScrollX = Number.isFinite(historyState.scrollX) ? historyState.scrollX : 0;
       state.fluxScrollY = historyState.scrollY;
@@ -555,12 +1741,17 @@ var NavigationController = class {
   }
   getScrollStateForElement(element) {
     let scrollElement = element?.closest?.("[data-flux-scroll]");
+    let preserve = scrollElement?.dataset?.fluxScroll === "preserve";
+    while (scrollElement?.dataset?.fluxScroll === "preserve") {
+      scrollElement = scrollElement.parentElement?.closest("[data-flux-scroll]");
+    }
     let behavior = scrollElement?.dataset?.fluxScroll;
     if (behavior !== "smooth" && behavior !== "auto") {
       behavior = null;
     }
-    if (scrollElement && scrollElement !== this.documentObject?.body && scrollElement !== this.documentObject?.documentElement) {
+    if (scrollElement && scrollElement !== this.documentObject?.body && scrollElement !== this.documentObject?.documentElement && this.isScrollContainer(scrollElement)) {
       return {
+        ...preserve ? { preserve: true } : {},
         x: scrollElement.scrollLeft,
         y: scrollElement.scrollTop,
         behavior,
@@ -568,11 +1759,17 @@ var NavigationController = class {
       };
     }
     return {
+      ...preserve ? { preserve: true } : {},
       x: this.windowObject?.scrollX ?? 0,
       y: this.windowObject?.scrollY ?? 0,
       behavior,
       path: null
     };
+  }
+  isScrollContainer(element) {
+    if (element.scrollTop || element.scrollLeft) return true;
+    let style = this.documentObject?.defaultView?.getComputedStyle(element);
+    return [style?.overflow, style?.overflowX, style?.overflowY].some((value) => ["auto", "scroll", "hidden"].includes(value));
   }
   getScrollElementFromPath(path) {
     if (!path || !this.documentObject) {
@@ -601,7 +1798,7 @@ var DocumentUpdater = class {
     this.logger = logger;
     this.debug = debug;
   }
-  apply(newDocument, allowedTypes = void 0, allowedTargetKeys = void 0, requestElementState = null) {
+  apply(newDocument, allowedTypes = void 0, allowedTargetKeys = void 0, requestElementState = null, navigation = false) {
     this.focusStateManager.markAutofocus(newDocument);
     let newActiveElement = this.focusStateManager.capturePendingActiveElement(newDocument);
     let allowedTypeSet = allowedTypes ? new Set(allowedTypes) : null;
@@ -630,7 +1827,7 @@ var DocumentUpdater = class {
     }
     updates = this.withoutTargetsDisconnectedByOuterUpdates(updates);
     if (updates.length > 0) {
-      this.dispatchFluxEvent("flux:before-render", { updates });
+      this.dispatchFluxEvent("flux:before-render", { updates, navigation });
       updates.forEach((update) => this.applyUpdate(update, requestElementState));
       this.dispatchFluxEvent("flux:after-render", { updates });
     }
@@ -701,7 +1898,7 @@ var DocumentUpdater = class {
     return newElement;
   }
   applyInnerUpdate(existingElement, newElement) {
-    this.prepareElementUpdate(existingElement, newElement);
+    this.prepareElementUpdate(existingElement, newElement, false);
     while (existingElement.firstChild) {
       existingElement.removeChild(existingElement.firstChild);
     }
@@ -731,6 +1928,17 @@ var DocumentUpdater = class {
     }
     let xPath = this.domPath.getXPathForElement(existingElement, document);
     return this.domPath.findInDocument(newDocument, xPath);
+  }
+  getTargetKeysForSelector(selector, allowedTypes) {
+    let keys = [];
+    for (let type of allowedTypes) {
+      for (let element of this.updateTargetRegistry.getElements(type)) {
+        if (element?.isConnected && element.matches(selector)) {
+          keys.push(this.getTargetKey(type, element));
+        }
+      }
+    }
+    return keys;
   }
   getTargetKey(type, element) {
     if (element?.id) {
@@ -773,6 +1981,11 @@ var DocumentUpdater = class {
 
 // src/DirectiveRegistry.es6
 var DIRECTIVE_DEFINITIONS = Object.freeze({
+  ...Object.fromEntries(Object.keys(CSS_SOURCES).map((name) => [name, {
+    handler: "cssProperties",
+    description: `Expose ${name} CSS properties.`
+  }])),
+  "auto": { handler: "autoContainer", description: "Enable automatic Flux interactions." },
   "": {
     handler: "autoContainer",
     description: "Initialise a container element for automatic Flux interactions."
@@ -833,6 +2046,7 @@ var DIRECTIVE_DEFINITIONS = Object.freeze({
     handler: "autoLink",
     description: "Follow the link in the background."
   },
+  "modal": { handler: "modal", description: "Open a server-rendered dialog as a modal." },
   "drag-order": {
     handler: "dragOrder",
     description: "Turn a server-ordered form into a draggable ordering control."
@@ -844,21 +2058,30 @@ var DirectiveRegistry = class _DirectiveRegistry {
     this.handlers = handlers;
   }
   initElement(fluxElement) {
-    let fluxType = fluxElement.dataset["flux"];
-    if (fluxType === "") {
-      if (fluxElement instanceof HTMLButtonElement) {
-        fluxType = "submit";
+    let declarations = DirectiveParser.parse(fluxElement.dataset["flux"]);
+    if (!declarations.length) declarations = [{ names: [""], selector: null }];
+    let invoked = /* @__PURE__ */ new Set();
+    let errors = [];
+    for (let declaration of declarations) {
+      for (let name of declaration.names) {
+        try {
+          if (declaration.selector && !Object.hasOwn(CSS_SOURCES, name)) {
+            throw new TypeError(`Only CSS sources can be connected: ${name}`);
+          }
+          if ((name === "" || name === "auto") && fluxElement instanceof HTMLButtonElement) name = "submit";
+          let definition = Object.hasOwn(_DirectiveRegistry.DEFINITIONS, name) ? _DirectiveRegistry.DEFINITIONS[name] : null;
+          if (!definition) throw new TypeError(`Unknown flux element type: ${name}`);
+          if (invoked.has(definition.handler)) continue;
+          let handler = this.handlers[definition.handler];
+          if (typeof handler !== "function") throw new TypeError(`Missing Flux directive handler: ${definition.handler}`);
+          handler(fluxElement);
+          invoked.add(definition.handler);
+        } catch (error) {
+          errors.push(error);
+        }
       }
     }
-    let definition = _DirectiveRegistry.DEFINITIONS[fluxType];
-    if (!definition) {
-      throw new TypeError(`Unknown flux element type: ${fluxType}`);
-    }
-    let handler = this.handlers[definition.handler];
-    if (typeof handler !== "function") {
-      throw new TypeError(`Missing Flux directive handler: ${definition.handler}`);
-    }
-    handler(fluxElement);
+    if (errors.length) throw errors[0];
   }
   getDefinitions() {
     return _DirectiveRegistry.DEFINITIONS;
@@ -875,18 +2098,18 @@ var DomBridge = class {
     this.debug = debug;
     this.documentObject = documentObject;
   }
-  prepareElementUpdate = (oldElement, newElement) => {
+  prepareElementUpdate = (oldElement, newElement, includeRoot = true) => {
     if (!newElement) {
       return;
     }
-    this.reattachEventListeners(oldElement, newElement);
-    this.reattachFluxElements(oldElement, newElement);
+    this.reattachEventListeners(oldElement, newElement, includeRoot);
+    this.reattachFluxElements(oldElement, newElement, includeRoot);
   };
-  reattachEventListeners(oldElement, newElement) {
+  reattachEventListeners(oldElement, newElement, includeRoot = true) {
     if (!newElement) {
       return;
     }
-    this.reattachElementListeners(oldElement, newElement);
+    if (includeRoot) this.reattachElementListeners(oldElement, newElement);
     oldElement.querySelectorAll("*").forEach((oldChild) => {
       let xPath = this.domPath.getXPathForElement(oldChild, oldElement);
       let newChild = this.domPath.findInContext(newElement, xPath);
@@ -909,11 +2132,11 @@ var DomBridge = class {
       }
     }
   }
-  reattachFluxElements(oldElement, newElement) {
+  reattachFluxElements(oldElement, newElement, includeRoot = true) {
     if (!newElement) {
       return;
     }
-    if (newElement.matches?.("[data-flux]")) {
+    if (includeRoot && newElement.matches?.("[data-flux]")) {
       this.initFluxElement(newElement);
     }
     newElement.querySelectorAll("[data-flux]").forEach(this.initFluxElement);
@@ -1197,14 +2420,16 @@ var ResponseHandler = class _ResponseHandler {
     let scrollState = this.isScrollState(requestElementState) ? requestElementState : null;
     let elementState = scrollState ? null : requestElementState;
     this.scheduler(() => {
+      let targetKeys = scrollState?.fluxTargetSelector ? this.documentUpdater.getTargetKeysForSelector(scrollState.fluxTargetSelector, _ResponseHandler.LINK_UPDATE_TYPES) : void 0;
       this.documentUpdater.apply(
         newDocument,
         _ResponseHandler.LINK_UPDATE_TYPES,
-        void 0,
-        elementState
+        targetKeys,
+        elementState,
+        true
       );
       this.onLiveDocumentUsed();
-      this.scrollToTopAfterPaint(scrollState);
+      this.scrollAfterPaint(scrollState);
     }, 0);
   };
   handleLiveDocument = (newDocument, allowedTargetKeys = void 0) => {
@@ -1229,19 +2454,22 @@ var ResponseHandler = class _ResponseHandler {
   isScrollState(state) {
     return !!state && typeof state === "object" && (Number.isFinite(state.fluxScrollY) || state.action === "clickLink");
   }
-  scrollToTopImmediately(scrollState = null) {
+  applyScrollPosition(scrollState = null) {
     let scrollTarget = this.getScrollTarget(scrollState);
-    let behavior = scrollState?.fluxScrollBehavior ?? RuntimeConfig.scrollToTopBehavior;
+    let preserve = scrollState?.fluxScrollPreserve;
+    let top = preserve ? scrollState.fluxScrollY : 0;
+    let left = preserve ? scrollState.fluxScrollX : 0;
+    let behavior = preserve ? "instant" : scrollState?.fluxScrollBehavior ?? RuntimeConfig.scrollToTopBehavior;
     if (scrollTarget?.element) {
-      this.scrollElementTo(scrollTarget.element, 0, 0, behavior);
+      this.scrollElementTo(scrollTarget.element, top, left, behavior);
       return;
     }
     if (!this.windowObject || typeof this.windowObject.scrollTo !== "function") {
       return;
     }
     this.windowObject.scrollTo({
-      top: 0,
-      left: 0,
+      top,
+      left,
       behavior
     });
   }
@@ -1265,18 +2493,65 @@ var ResponseHandler = class _ResponseHandler {
       element: DomPath.findInDocument(globalThis.document, scrollState.fluxScrollPath)
     };
   }
-  scrollToTopAfterPaint(scrollState = null) {
+  scrollAfterPaint(scrollState = null) {
     if (typeof this.animationFrame !== "function") {
       this.scheduler(() => {
-        this.scrollToTopImmediately(scrollState);
+        this.applyScrollPosition(scrollState);
       }, 0);
       return;
     }
     this.animationFrame(() => {
       this.animationFrame(() => {
-        this.scrollToTopImmediately(scrollState);
+        this.applyScrollPosition(scrollState);
       });
     });
+  }
+};
+
+// src/LiveVisibility.es6
+var LiveVisibility = class {
+  constructor(onChange, documentObject = globalThis.document) {
+    this.document = documentObject;
+    this.onChange = onChange;
+    this.elements = /* @__PURE__ */ new Set();
+    this.visible = /* @__PURE__ */ new WeakSet();
+    this.started = false;
+    let windowObject = documentObject.defaultView;
+    this.observer = windowObject.IntersectionObserver ? new windowObject.IntersectionObserver((entries) => {
+      for (let entry of entries) {
+        if (entry.isIntersecting && entry.intersectionRatio > 0) this.visible.add(entry.target);
+        else this.visible.delete(entry.target);
+      }
+      this.onChange();
+    }) : null;
+    this.mutations = new windowObject.MutationObserver(onChange);
+  }
+  observe(element) {
+    if (this.elements.has(element)) return;
+    if (!this.started) {
+      this.started = true;
+      this.document.addEventListener("visibilitychange", this.onChange);
+      this.mutations.observe(this.document.documentElement, { childList: true, subtree: true });
+    }
+    this.elements.add(element);
+    this.observer?.observe(element);
+  }
+  isActive(element) {
+    return !this.document.hidden && this.document.contains(element) && (!this.observer || this.visible.has(element));
+  }
+  prune() {
+    for (let element of this.elements) {
+      if (this.document.contains(element)) continue;
+      this.observer?.unobserve(element);
+      this.elements.delete(element);
+      this.visible.delete(element);
+    }
+  }
+  dispose() {
+    this.observer?.disconnect();
+    this.mutations.disconnect();
+    this.document.removeEventListener("visibilitychange", this.onChange);
+    this.elements.clear();
   }
 };
 
@@ -1286,7 +2561,7 @@ var LiveHandler = class _LiveHandler {
     "live-outer",
     "live-inner"
   ]);
-  constructor(navigationController, updateTargetRegistry, onDocument, logger = console, debug = false, scheduler = globalThis.setTimeout.bind(globalThis), clearScheduler = globalThis.clearTimeout.bind(globalThis), locationObject = globalThis.location, intervalMs = 1e3, now = () => Date.now(), domPath = null) {
+  constructor(navigationController, updateTargetRegistry, onDocument, logger = console, debug = false, scheduler = globalThis.setTimeout.bind(globalThis), clearScheduler = globalThis.clearTimeout.bind(globalThis), locationObject = globalThis.location, intervalMs = 1e3, now = () => Date.now(), domPath = null, documentObject = globalThis.document) {
     this.navigationController = navigationController;
     this.updateTargetRegistry = updateTargetRegistry;
     this.onDocument = onDocument;
@@ -1301,6 +2576,8 @@ var LiveHandler = class _LiveHandler {
     this.timerId = null;
     this.inFlight = false;
     this.lastRefreshMap = /* @__PURE__ */ new Map();
+    this.visibility = new LiveVisibility(this.refreshSchedule, documentObject);
+    this.disposed = false;
   }
   register(updateType, element) {
     this.updateTargetRegistry.add(element, updateType);
@@ -1309,9 +2586,25 @@ var LiveHandler = class _LiveHandler {
     if (!this.lastRefreshMap.has(key)) {
       this.lastRefreshMap.set(key, this.now());
     }
-    this.ensureRunning();
+    this.visibility.observe(element);
+    if (this.visibility.document.contains(element)) this.ensureRunning();
+    else queueMicrotask(this.refreshSchedule);
   }
+  refreshSchedule = () => {
+    if (this.disposed) return;
+    this.visibility.prune();
+    let keys = /* @__PURE__ */ new Set();
+    for (let type of _LiveHandler.UPDATE_TYPES) {
+      for (let element of this.getConnectedElements(type)) keys.add(this.getTargetKey(type, element));
+    }
+    for (let key of this.lastRefreshMap.keys()) {
+      if (!keys.has(key)) this.lastRefreshMap.delete(key);
+    }
+    this.stop();
+    this.ensureRunning();
+  };
   ensureRunning() {
+    if (this.disposed || this.inFlight || this.visibility.document.hidden) return;
     let nextDelay = this.getNextPollDelay();
     if (this.timerId !== null || nextDelay === null) {
       return;
@@ -1327,12 +2620,9 @@ var LiveHandler = class _LiveHandler {
   }
   pollDocument = async () => {
     this.timerId = null;
+    if (this.disposed || this.inFlight) return;
     let dueTargets = this.getDueTargets();
     if (dueTargets.length === 0) {
-      this.ensureRunning();
-      return;
-    }
-    if (this.inFlight) {
       this.ensureRunning();
       return;
     }
@@ -1344,7 +2634,10 @@ var LiveHandler = class _LiveHandler {
         (newDocument) => {
           this.markTargetsRefreshed(dueTargets);
           targetsRefreshed = true;
-          this.onDocument(newDocument, dueTargets.map((target) => target.key));
+          let activeTargets = dueTargets.filter((target) => this.visibility.isActive(target.element));
+          if (!this.disposed && activeTargets.length) {
+            this.onDocument(newDocument, activeTargets.map((target) => target.key));
+          }
         }
       );
       if (!targetsRefreshed) {
@@ -1352,10 +2645,11 @@ var LiveHandler = class _LiveHandler {
       }
     } finally {
       this.inFlight = false;
-      this.ensureRunning();
+      this.refreshSchedule();
     }
   };
   markTargetsRefreshed(targets) {
+    if (this.disposed) return;
     let refreshedAt = this.now();
     for (let target of targets) {
       this.lastRefreshMap.set(target.key, refreshedAt);
@@ -1386,6 +2680,7 @@ var LiveHandler = class _LiveHandler {
     let dueTargets = [];
     for (let type of _LiveHandler.UPDATE_TYPES) {
       for (let element of this.getConnectedElements(type)) {
+        if (!this.visibility.isActive(element)) continue;
         let key = this.getTargetKey(type, element);
         let rateMs = this.getRateMs(element);
         let lastRefresh = this.lastRefreshMap.get(key) ?? -Infinity;
@@ -1402,6 +2697,7 @@ var LiveHandler = class _LiveHandler {
     let minDelay = Infinity;
     for (let type of _LiveHandler.UPDATE_TYPES) {
       for (let element of this.getConnectedElements(type)) {
+        if (!this.visibility.isActive(element)) continue;
         hasTargets = true;
         let key = this.getTargetKey(type, element);
         let rateMs = this.getRateMs(element);
@@ -1418,7 +2714,7 @@ var LiveHandler = class _LiveHandler {
   getConnectedElements(type) {
     let connected = [];
     for (let element of [...this.updateTargetRegistry.getElements(type)]) {
-      if (element?.isConnected) {
+      if (this.visibility.document.contains(element)) {
         connected.push(element);
         continue;
       }
@@ -1426,6 +2722,12 @@ var LiveHandler = class _LiveHandler {
       this.lastRefreshMap.delete(this.getTargetKey(type, element));
     }
     return connected;
+  }
+  dispose() {
+    this.disposed = true;
+    this.stop();
+    this.visibility.dispose();
+    this.lastRefreshMap.clear();
   }
   getRateMs(element) {
     let rateSeconds = Number.parseFloat(element.dataset["fluxRate"] ?? "");
@@ -1456,13 +2758,15 @@ var LiveHandler = class _LiveHandler {
 
 // src/AutocompleteHandler.es6
 var AutocompleteHandler = class {
-  constructor(navigationController, logger = console, debug = false, scheduler = globalThis.setTimeout.bind(globalThis), clearScheduler = globalThis.clearTimeout.bind(globalThis), delay = 200) {
+  constructor(navigationController, logger = console, debug = false, scheduler = globalThis.setTimeout.bind(globalThis), clearScheduler = globalThis.clearTimeout.bind(globalThis), delay = 200, onResults = () => {
+  }) {
     this.navigationController = navigationController;
     this.logger = logger;
     this.debug = debug;
     this.scheduler = scheduler;
     this.clearScheduler = clearScheduler;
     this.delay = delay;
+    this.onResults = onResults;
     this.state = /* @__PURE__ */ new WeakMap();
   }
   initAutocomplete = (fluxElement) => {
@@ -1472,11 +2776,19 @@ var AutocompleteHandler = class {
     if (this.state.has(fluxElement)) {
       return;
     }
+    let resultsElement = fluxElement.nextElementSibling;
+    if (!resultsElement?.matches('[data-flux~="autocomplete-results"]')) {
+      resultsElement = null;
+    }
+    if (resultsElement) {
+      resultsElement.dataset["fluxAutocompleteMounted"] = "";
+      resultsElement.addEventListener("keydown", this.onResultsKeyDown);
+    }
     this.state.set(fluxElement, {
       timer: null,
       minLength: this.getMinLength(fluxElement),
       requestId: 0,
-      resultsElement: null
+      resultsElement
     });
     this.hideSubmitControls(fluxElement);
     fluxElement.addEventListener("input", this.onInput);
@@ -1561,7 +2873,7 @@ var AutocompleteHandler = class {
     return false;
   }
   applyResults(form, state, newDocument) {
-    let newResultsElement = newDocument.querySelector('[data-flux="autocomplete-results"]');
+    let newResultsElement = newDocument.querySelector('[data-flux~="autocomplete-results"]');
     if (!newResultsElement) {
       this.removeResults(form, state);
       if (this.debug) {
@@ -1577,6 +2889,7 @@ var AutocompleteHandler = class {
       form.after(newResultsElement);
     }
     state.resultsElement = newResultsElement;
+    this.onResults(newResultsElement);
   }
   onResultsKeyDown = (e) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") {
@@ -1668,7 +2981,7 @@ var DropTargetResolver = class {
     if (!outerContainer?.contains(dragState.initialContainer)) {
       return null;
     }
-    let host = element.closest("[data-flux='drag-order']");
+    let host = element.closest("[data-flux~='drag-order']");
     if (!host || host === dragState.item) {
       return null;
     }
@@ -1844,7 +3157,7 @@ var SortableItems = class {
     return [...container.children].filter((child) => this.isSortable(child));
   }
   isSortable(child) {
-    return child.dataset["flux"] === "drag-order" || child.hasAttribute(LEGACY_SORTABLE_ITEM_ATTRIBUTE);
+    return DirectiveParser.has(child, "drag-order") || child.hasAttribute(LEGACY_SORTABLE_ITEM_ATTRIBUTE);
   }
   isHorizontal(siblings) {
     if (siblings.length < 2) {
@@ -1911,6 +3224,11 @@ var Handler = class _Handler {
     handle.tabIndex = 0;
     handle.ariaLabel = "Drag to reorder";
     handle.dataset["fluxTitle"] = handleTitle;
+    if (this.getDragAxis(form, item) === "y") {
+      handle.style.cursor = "ns-resize";
+    } else if (this.getDragAxis(form, item) === "x") {
+      handle.style.cursor = "ew-resize";
+    }
     form.prepend(handle);
     handle.addEventListener("dragstart", (e) => this.startNativeDrag(e, form, item));
     handle.addEventListener("dragend", this.endNativeDrag);
@@ -1923,6 +3241,9 @@ var Handler = class _Handler {
   };
   getHandleTitle(dragElement, item) {
     return dragElement.dataset["fluxDragHandle"] ?? dragElement.parentElement?.dataset["fluxDragHandle"] ?? item.parentElement?.dataset["fluxDragHandle"] ?? "Drag";
+  }
+  getDragAxis(form, item) {
+    return form.closest("[data-flux-drag-axis]")?.dataset["fluxDragAxis"] ?? item.closest("[data-flux-drag-axis]")?.dataset["fluxDragAxis"];
   }
   initContainer(container) {
     if (this.containerState.has(container)) {
@@ -1974,6 +3295,9 @@ var Handler = class _Handler {
     this.dragState = {
       form,
       item,
+      axis: this.getDragAxis(form, item),
+      initialClientX: clientX,
+      initialClientY: clientY,
       floatingItem: this.preview.create(item, rect),
       initialContainer: item.parentElement,
       container: item.parentElement,
@@ -2024,13 +3348,20 @@ var Handler = class _Handler {
     this.activePointerId = null;
   }
   moveItem(clientY, container = this.dragState.container, clientX = null) {
+    if (this.dragState.axis === "y") {
+      container = this.dragState.initialContainer;
+      clientX = this.dragState.initialClientX;
+    } else if (this.dragState.axis === "x") {
+      container = this.dragState.initialContainer;
+      clientY = this.dragState.initialClientY;
+    }
     if (!(container instanceof HTMLElement)) {
       container = this.dragState.container;
     }
     let { item, pointerOffsetX, pointerOffsetY } = this.dragState;
     let sortableItems = this.sortableItems.getSiblings(container);
     let siblings = sortableItems.filter((child) => child !== item);
-    let horizontal = this.sortableItems.isHorizontal(sortableItems);
+    let horizontal = this.dragState.axis === "x" || this.dragState.axis !== "y" && this.sortableItems.isHorizontal(sortableItems);
     let itemCenter = horizontal ? (clientX ?? 0) + pointerOffsetX : clientY + pointerOffsetY;
     let insertBefore = siblings.find((child) => {
       let rect = child.getBoundingClientRect();
@@ -2138,7 +3469,7 @@ var Flux = class _Flux {
     this.documentUpdater = documentUpdater ?? new DocumentUpdater(
       this.updateTargetRegistry,
       this.focusStateManager,
-      (oldElement, newElement) => this.domBridge.prepareElementUpdate(oldElement, newElement),
+      (oldElement, newElement, includeRoot) => this.domBridge.prepareElementUpdate(oldElement, newElement, includeRoot),
       (element) => this.domBridge.reviveScripts(element),
       DomPath,
       this.logger,
@@ -2178,7 +3509,11 @@ var Flux = class _Flux {
     this.autocompleteHandler = autocompleteHandler ?? new AutocompleteHandler(
       this.navigationController,
       this.logger,
-      _Flux.DEBUG
+      _Flux.DEBUG,
+      void 0,
+      void 0,
+      void 0,
+      this.initAutocompleteResultElements
     );
     this.dragOrderHandler = dragOrderHandler ?? new Handler(
       this.formHandler,
@@ -2186,8 +3521,10 @@ var Flux = class _Flux {
       this.logger,
       _Flux.DEBUG
     );
+    this.dialogHandler = new DialogHandler();
     this.directiveRegistry = directiveRegistry ?? new DirectiveRegistry({
       autoContainer: this.initAutoContainer,
+      cssProperties: this.initCssProperties,
       autoSave: this.formHandler.initAutoSave,
       updateOuter: this.storeOuterUpdateElement,
       updateInner: this.storeInnerUpdateElement,
@@ -2200,9 +3537,11 @@ var Flux = class _Flux {
       autocomplete: this.autocompleteHandler.initAutocomplete,
       autocompleteResults: this.autocompleteHandler.initAutocompleteResults,
       autoLink: this.linkHandler.initAutoLink,
-      dragOrder: this.dragOrderHandler.initDragOrder
+      dragOrder: this.dragOrderHandler.initDragOrder,
+      modal: this.dialogHandler.initModal
     });
     document.querySelectorAll("[data-flux]").forEach(this.initFluxElementSafely);
+    if (!this.cssPropertyRuntime) document.addEventListener("flux:after-render", this.initRenderedCssProperties);
   }
   /**
    * Initialise a single element using the central Flux directive registry.
@@ -2220,6 +3559,25 @@ var Flux = class _Flux {
         error
       );
     }
+  };
+  initAutocompleteResultElements = (element) => {
+    if (element.matches("[data-flux]")) this.initFluxElementSafely(element);
+    element.querySelectorAll("[data-flux]").forEach(this.initFluxElementSafely);
+  };
+  initRenderedCssProperties = (event) => {
+    if (this.cssPropertyRuntime) return;
+    for (let update of event.detail.updates) this.initCssPropertiesInTree(update.element);
+  };
+  initCssPropertiesInTree = (element) => {
+    if (this.cssPropertyRuntime || !element) return;
+    let selector = '[data-flux*="flux-"]';
+    if (element.matches(selector) || element.querySelector(selector)) this.initCssProperties();
+  };
+  initCssProperties = () => {
+    if (this.cssPropertyRuntime) return;
+    document.removeEventListener("flux:after-render", this.initRenderedCssProperties);
+    this.cssPropertyRuntime = new CssPropertyRuntime(document, this.logger);
+    queueMicrotask(() => this.cssPropertyRuntime.synchronise());
   };
   initAutoContainer = (fluxElement) => {
     if (fluxElement instanceof HTMLFormElement) {
@@ -2412,7 +3770,7 @@ var Debug = class {
 };
 
 // src/main.es6
-RuntimeConfig.configure(globalThis.FluxConfig);
+RuntimeConfig.configure({ debug: false, ...globalThis.FluxConfig });
 new Flux();
 export {
   Debug,
