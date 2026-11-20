@@ -1,13 +1,16 @@
 {
 	"name": "@phpgt/flux",
-	"exports": "./src/main.es6",
+	"exports": {
+		".": "./src/main.es6",
+		"./debug": "./src/debug-entry.es6"
+	},
 	"type": "module",
 	"dependencies": {
 		"esbuild": "^0.28.2"
 	},
 	"devDependencies": {
-		"vitest": "^5.0.5",
-		"jsdom": "^24.0.0"
+		"vitest": "^5.1.0",
+		"jsdom": "^31.0.1"
 	},
 	"scripts": {
 		"build": "esbuild src/main.es6 --bundle --outfile=dist/flux.js --format=esm --platform=browser --loader:.es6=js",
