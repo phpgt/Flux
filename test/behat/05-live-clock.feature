@@ -11,6 +11,10 @@ Feature: Live clock example
     Given I am on "/test/fixtures/example/05-live-clock.php"
     Then Flux should be ready
     When I press "Update clock in form"
+    And I run this CSS example interaction:
+      """
+      document.querySelector("main time[data-flux='live']").scrollIntoView({block: 'center'});
+      """
     Then I wait until the element "main time[data-flux='live']" changes
     When I remember the time from the page
     And I wait "2" seconds
