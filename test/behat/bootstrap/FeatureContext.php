@@ -9,30 +9,22 @@ use Behat\MinkExtension\Context\MinkContext;
 class FeatureContext extends MinkContext {
 	private DateTimeImmutable $rememberedTime;
 
-	/**
-	 * @Given I have a fresh browser session
-	 */
+	#[\Behat\Step\Given('I have a fresh browser session')]
 	public function iHaveAFreshBrowserSession():void {
 		$this->getSession()->reset();
 	}
 
-	/**
-	 * @When I fill the element :selector with:
-	 */
+	#[\Behat\Step\When('I fill the element :selector with:')]
 	public function iFillTheElementWith(string $selector, PyStringNode $value):void {
 		$this->fillCssElement($selector, (string)$value);
 	}
 
-	/**
-	 * @When I fill the element :selector with :value
-	 */
+	#[\Behat\Step\When('I fill the element :selector with :value')]
 	public function iFillTheElementWithValue(string $selector, string $value):void {
 		$this->fillCssElement($selector, $value);
 	}
 
-	/**
-	 * @When I change the element :selector to :value
-	 */
+	#[\Behat\Step\When('I change the element :selector to :value')]
 	public function iChangeTheElementTo(string $selector, string $value):void {
 		$escapedSelector = json_encode($selector, JSON_THROW_ON_ERROR);
 		$escapedValue = json_encode($value, JSON_THROW_ON_ERROR);
@@ -54,9 +46,7 @@ class FeatureContext extends MinkContext {
 		$this->getSession()->executeScript($script);
 	}
 
-	/**
-	 * @When I press Enter in the element :selector
-	 */
+	#[\Behat\Step\When('I press Enter in the element :selector')]
 	public function iPressEnterInTheElement(string $selector):void {
 		$escapedSelector = json_encode($selector, JSON_THROW_ON_ERROR);
 		$script = <<<JS
@@ -88,9 +78,7 @@ class FeatureContext extends MinkContext {
 		$this->getSession()->executeScript($script);
 	}
 
-	/**
-	 * @When I press the :keyName key in the element :selector
-	 */
+	#[\Behat\Step\When('I press the :keyName key in the element :selector')]
 	public function iPressKeyInTheElement(string $keyName, string $selector):void {
 		$escapedSelector = json_encode($selector, JSON_THROW_ON_ERROR);
 		$escapedKeyName = json_encode($keyName, JSON_THROW_ON_ERROR);
@@ -114,9 +102,7 @@ class FeatureContext extends MinkContext {
 		$this->getSession()->executeScript($script);
 	}
 
-	/**
-	 * @When I press the :keyName key in the active element
-	 */
+	#[\Behat\Step\When('I press the :keyName key in the active element')]
 	public function iPressKeyInTheActiveElement(string $keyName):void {
 		$escapedKeyName = json_encode($keyName, JSON_THROW_ON_ERROR);
 		$script = <<<JS
@@ -137,9 +123,7 @@ class FeatureContext extends MinkContext {
 		$this->getSession()->executeScript($script);
 	}
 
-	/**
-	 * @Then /^the element "([^"]+)" should have value "(.*)"$/
-	 */
+	#[\Behat\Step\Then('/^the element "([^"]+)" should have value "(.*)"$/')]
 	public function theElementShouldHaveValue(string $selector, string $value):void {
 		$element = $this->findCssElement($selector);
 		$actualValue = (string)$element->getValue();
@@ -152,9 +136,7 @@ class FeatureContext extends MinkContext {
 		}
 	}
 
-	/**
-	 * @Then the active element should contain :text
-	 */
+	#[\Behat\Step\Then('the active element should contain :text')]
 	public function theActiveElementShouldContain(string $text):void {
 		$escapedText = json_encode($text, JSON_THROW_ON_ERROR);
 		$condition = <<<JS
@@ -164,9 +146,7 @@ class FeatureContext extends MinkContext {
 		$this->waitForCondition($condition, sprintf('Timed out waiting for the active element to contain "%s".', $text));
 	}
 
-	/**
-	 * @Then the element :selector should be focussed
-	 */
+	#[\Behat\Step\Then('the element :selector should be focussed')]
 	public function theElementShouldBeFocussed(string $selector):void {
 		$escapedSelector = json_encode($selector, JSON_THROW_ON_ERROR);
 		$condition = <<<JS
@@ -176,9 +156,7 @@ class FeatureContext extends MinkContext {
 		$this->waitForCondition($condition, sprintf('Timed out waiting for "%s" to be focussed.', $selector));
 	}
 
-	/**
-	 * @When I drag the item with id :id to position :position in :selector
-	 */
+	#[\Behat\Step\When('I drag the item with id :id to position :position in :selector')]
 	public function iDragTheItemWithIdToPositionIn(string $id, int $position, string $selector):void {
 		$escapedSelector = json_encode($selector, JSON_THROW_ON_ERROR);
 		$escapedId = json_encode($id, JSON_THROW_ON_ERROR);
@@ -253,9 +231,7 @@ class FeatureContext extends MinkContext {
 		$this->getSession()->executeScript($script);
 	}
 
-	/**
-	 * @When I drag the item with id :id from :sourceSelector to position :position in :targetSelector
-	 */
+	#[\Behat\Step\When('I drag the item with id :id from :sourceSelector to position :position in :targetSelector')]
 	public function iDragTheItemWithIdFromToPositionIn(string $id, string $sourceSelector, int $position, string $targetSelector):void {
 		$escapedSourceSelector = json_encode($sourceSelector, JSON_THROW_ON_ERROR);
 		$escapedTargetSelector = json_encode($targetSelector, JSON_THROW_ON_ERROR);
@@ -349,9 +325,7 @@ class FeatureContext extends MinkContext {
 		$this->getSession()->executeScript($script);
 	}
 
-	/**
-	 * @Then the items in :selector should be ordered :expectedOrder
-	 */
+	#[\Behat\Step\Then('the items in :selector should be ordered :expectedOrder')]
 	public function theItemsInShouldBeOrdered(string $selector, string $expectedOrder):void {
 		$escapedSelector = json_encode($selector, JSON_THROW_ON_ERROR);
 		$escapedExpectedOrder = json_encode($expectedOrder, JSON_THROW_ON_ERROR);
@@ -373,9 +347,7 @@ class FeatureContext extends MinkContext {
 		$this->waitForCondition($condition, sprintf('Timed out waiting for "%s" to be ordered "%s".', $selector, $expectedOrder));
 	}
 
-	/**
-	 * @Then I wait until the element :selector contains :text
-	 */
+	#[\Behat\Step\Then('I wait until the element :selector contains :text')]
 	public function iWaitUntilTheElementContains(string $selector, string $text):void {
 		$escapedSelector = json_encode($selector, JSON_THROW_ON_ERROR);
 		$escapedText = json_encode($text, JSON_THROW_ON_ERROR);
@@ -389,9 +361,7 @@ class FeatureContext extends MinkContext {
 		$this->waitForCondition($condition, sprintf('Timed out waiting for "%s" to contain "%s".', $selector, $text));
 	}
 
-	/**
-	 * @Then I wait until I do not see :text
-	 */
+	#[\Behat\Step\Then('I wait until I do not see :text')]
 	public function iWaitUntilIDoNotSee(string $text):void {
 		$escapedText = json_encode($text, JSON_THROW_ON_ERROR);
 		$condition = <<<JS
@@ -401,9 +371,7 @@ class FeatureContext extends MinkContext {
 		$this->waitForCondition($condition, sprintf('Timed out waiting for "%s" to disappear.', $text));
 	}
 
-	/**
-	 * @Then I wait until the element :selector changes
-	 */
+	#[\Behat\Step\Then('I wait until the element :selector changes')]
 	public function iWaitUntilTheElementChanges(string $selector):void {
 		$element = $this->findCssElement($selector);
 		$initialText = (string)$element->getText();
@@ -419,9 +387,7 @@ class FeatureContext extends MinkContext {
 		$this->waitForCondition($condition, sprintf('Timed out waiting for "%s" to change.', $selector));
 	}
 
-	/**
-	 * @Then Flux should be ready
-	 */
+	#[\Behat\Step\Then('Flux should be ready')]
 	public function fluxShouldBeReady():void {
 		// Some headless Chrome targets start without a viewport. Visibility-based
 		// sources cannot run until the test has a real rendering area.
@@ -434,9 +400,7 @@ class FeatureContext extends MinkContext {
 		);
 	}
 
-	/**
-	 * @Then the current URL path should be :expectedPath
-	 */
+	#[\Behat\Step\Then('the current URL path should be :expectedPath')]
 	public function theCurrentUrlPathShouldBe(string $expectedPath):void {
 		$currentUrl = $this->getSession()->getCurrentUrl();
 		$actualPath = parse_url($currentUrl, PHP_URL_PATH);
@@ -449,17 +413,13 @@ class FeatureContext extends MinkContext {
 		}
 	}
 
-	/**
-	 * @When /^I remember the time from the page$/
-	 */
+	#[\Behat\Step\When('/^I remember the time from the page$/')]
 	public function iRememberTheTimeFromThePage() {
 		$time = $this->findCssElement('time[data-flux="live"]');
 		$this->rememberedTime = new DateTimeImmutable($time->getAttribute("datetime"));
 	}
 
-	/**
-	 * @Then the remembered time should have advanced :numSeconds seconds
-	 */
+	#[\Behat\Step\Then('the remembered time should have advanced :numSeconds seconds')]
 	public function theRememberedTimeShouldHaveAdvancedSeconds(int $numSeconds) {
 		$expectedMilliseconds = ($this->rememberedTime->getTimestamp() + $numSeconds) * 1000;
 		$condition = <<<JS
@@ -473,9 +433,7 @@ class FeatureContext extends MinkContext {
 			sprintf("Timed out waiting for the displayed clock to advance %d seconds.", $numSeconds));
 	}
 
-	/**
-	 * @Then I wait :numSeconds seconds
-	 */
+	#[\Behat\Step\Then('I wait :numSeconds seconds')]
 	public function iWaitSeconds(int $numSeconds) {
 		sleep($numSeconds);
 	}

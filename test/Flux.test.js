@@ -1,4 +1,4 @@
-import { vi, describe, it, expect, beforeEach } from "vitest";
+import { vi, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { Flux } from "../src/Flux.es6";
 import {ElementEventMapper} from "../src/ElementEventMapper.es6";
 import {DomPath} from "../src/DomPath.es6";
@@ -2256,6 +2256,13 @@ describe("AutocompleteHandler", () => {
 });
 
 describe("DragOrderHandler", () => {
+	let previewStyles;
+	beforeEach(() => {
+		// Ordering tests exercise real DOM moves without jsdom's expensive style renderer.
+		// The DragOrder Preview suite below checks computed-style copying separately.
+		previewStyles = vi.spyOn(Preview.prototype, "copyComputedStyles").mockImplementation(() => {});
+	});
+	afterEach(() => previewStyles.mockRestore());
 		it("hides the order controls and adds a draggable handle to the form", () => {
 		document.body.innerHTML = `
 		<ul>
@@ -2400,6 +2407,8 @@ describe("DragOrderHandler", () => {
 
 			let formHandler = {submitForm: vi.fn()};
 			let handler = new DragOrderHandler(formHandler, document);
+			// Preview styling has its own tests; this test exercises sibling ordering.
+			vi.spyOn(handler.preview, "copyComputedStyles").mockImplementation(() => {});
 			let items = [...document.querySelectorAll("[data-flux='drag-order']")];
 			items.forEach(item => handler.initDragOrder(item));
 
@@ -3047,6 +3056,7 @@ describe("DragOrderHandler", () => {
 	});
 
 	it("uses a floating clone while the real item reserves its place", () => {
+			previewStyles.mockRestore();
 		document.body.innerHTML = `
 		<style>
 			.drag-list > li {

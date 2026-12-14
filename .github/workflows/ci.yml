@@ -64,9 +64,17 @@ jobs:
       - name: Extract build archive
         run: tar -xvf /tmp/github-actions/build.tar ./
 
-      - name: Run Behat
-        uses: php-actions/behat@chrome
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
         with:
-          php_version: "8.5"
-          vendored_behat_path: vendor/bin/behat
-          app_command: php -d display_errors=0 -S 0.0.0.0:8000 -t /app
+          php-version: '8.5'
+          coverage: none
+
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+
+      - name: Run Behat
+        env:
+          CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
+        run: composer behat

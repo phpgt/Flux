@@ -34,7 +34,7 @@ Local requirements:
 PhpStorm settings:
 
 - Behat executable: `test/behat/phpstorm-behat-bin`
-- Configuration file: `behat.yml`
+- Configuration file: `behat.php`
 
 Useful overrides:
 
