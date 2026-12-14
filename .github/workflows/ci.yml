@@ -70,5 +70,11 @@ jobs:
           php-version: '8.5'
           coverage: none
 
+      - name: Install Chrome
+        id: chrome
+        uses: browser-actions/setup-chrome@v2
+
       - name: Run Behat
+        env:
+          CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}
         run: composer behat
