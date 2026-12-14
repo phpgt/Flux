@@ -2400,6 +2400,8 @@ describe("DragOrderHandler", () => {
 
 			let formHandler = {submitForm: vi.fn()};
 			let handler = new DragOrderHandler(formHandler, document);
+			// Preview styling has its own tests; this test exercises sibling ordering.
+			vi.spyOn(handler.preview, "copyComputedStyles").mockImplementation(() => {});
 			let items = [...document.querySelectorAll("[data-flux='drag-order']")];
 			items.forEach(item => handler.initDragOrder(item));
 
