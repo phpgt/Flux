@@ -6,7 +6,7 @@ use Behat\MinkExtension\Context\RawMinkContext;
 
 /** Browser checks for computed CSS values and native layout/media behaviour. */
 class CssPropertiesContext extends RawMinkContext {
-	/** @Then the CSS property :property on :selector should become :value */
+	#[\Behat\Step\Then('the CSS property :property on :selector should become :value')]
 	public function propertyShouldBecome(string $property, string $selector, string $value):void {
 		$propertyJson = json_encode($property, JSON_THROW_ON_ERROR);
 		$selectorJson = json_encode($selector, JSON_THROW_ON_ERROR);
@@ -17,12 +17,12 @@ class CssPropertiesContext extends RawMinkContext {
 		);
 	}
 
-	/** @When I run this CSS example interaction: */
+	#[\Behat\Step\When('I run this CSS example interaction:')]
 	public function runInteraction(PyStringNode $script):void {
 		$this->getSession()->executeScript((string)$script);
 	}
 
-	/** @Then the CSS example should satisfy: */
+	#[\Behat\Step\Then('the CSS example should satisfy:')]
 	public function exampleShouldSatisfy(PyStringNode $expression):void {
 		$this->waitForExpression((string)$expression, "CSS example condition failed: " . (string)$expression);
 	}
