@@ -1,3 +1,4 @@
+import {OfflineHandler} from "./OfflineHandler.es6";
 import {DialogHandler} from "./DialogHandler.es6";
 import {CssPropertyRuntime} from "./CssProperties/Runtime.es6";
 import {Style} from "./Style.es6";
@@ -141,8 +142,11 @@ export class Flux {
 			Flux.DEBUG,
 		);
 		this.dialogHandler = new DialogHandler();
+		this.offlineHandler = new OfflineHandler(this.documentUpdater, this.logger);
 		this.directiveRegistry = directiveRegistry ?? new DirectiveRegistry({
 			autoContainer: this.initAutoContainer,
+			offline: this.offlineHandler.init,
+			refresh: () => {},
 			cssProperties: this.initCssProperties,
 			autoSave: this.formHandler.initAutoSave,
 			submitQueue: this.formHandler.initSubmitQueue,

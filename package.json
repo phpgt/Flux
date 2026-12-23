@@ -2,7 +2,8 @@
 	"name": "@phpgt/flux",
 	"exports": {
 		".": "./src/main.es6",
-		"./debug": "./src/debug-entry.es6"
+		"./debug": "./src/debug-entry.es6",
+		"./worker": "./dist/flux-sw.js"
 	},
 	"type": "module",
 	"dependencies": {
@@ -13,9 +14,10 @@
 		"jsdom": "^31.3.0"
 	},
 	"scripts": {
-		"build": "esbuild src/main.es6 --bundle --outfile=dist/flux.js --format=esm --platform=browser --loader:.es6=js",
+		"build": "esbuild src/main.es6 --bundle --outfile=dist/flux.js --format=esm --platform=browser --loader:.es6=js && esbuild src/offline-worker.es6 --bundle --outfile=dist/flux-sw.js --format=iife --platform=browser --loader:.es6=js",
 		"test": "vitest run",
-		"test:watch": "vitest"
+		"test:watch": "vitest",
+		"test:offline": "node test/browser/offline.js"
 	},
 	"vitest": {
 		"environment": "jsdom"

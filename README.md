@@ -210,3 +210,11 @@ The following conventions and boundaries define how Flux works:
 Run `php -S localhost:8080` from this repository and visit [localhost:8080](http://localhost:8080/). The site uses PHP, Flair's default styling and Flux attributes, with feature pages and source disclosures for the examples.
 
 You can also serve `examples/` directly as the web root. See [the website README](examples/README.md) for the local Flair symlink, stylesheet build and deployment details.
+
+## Offline navigation
+
+We can make our public pages available offline with `<html data-flux="offline-ready">`
+and the built service worker. The [offline navigation guide](https://github.com/PhpGt/Flux/wiki/Offline-navigation)
+walks us through setup, archive downloads, crawling, crucial refresh elements and
+browser network status. All settings are also listed in the wiki's
+[attribute reference](https://github.com/PhpGt/Flux/wiki/List-of-flux-attributes).

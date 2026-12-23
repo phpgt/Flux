@@ -2,6 +2,8 @@ import {DirectiveParser} from "./DirectiveParser.es6";
 import {CSS_SOURCES} from "./CssProperties/SourceRegistry.es6";
 
 const DIRECTIVE_DEFINITIONS = Object.freeze({
+	"offline-ready": {handler: "offline", description: "Cache the public site for offline navigation."},
+	"refresh": {handler: "refresh", description: "Refresh this crucial element after an offline page check."},
 	...Object.fromEntries(Object.keys(CSS_SOURCES).map(name => [name, {
 		handler: "cssProperties", description: `Expose ${name} CSS properties.`,
 	}])),
