@@ -72,15 +72,21 @@ export class DocumentUpdater {
 	}
 
 	applyUpdateTarget(type, existingElement, newDocument, requestElementState = null) {
-		let update = this.createUpdateTarget(type, existingElement, newDocument);
-		if(!update) {
-			return null;
+		return this.applyUpdateTargets(type, [existingElement], newDocument, requestElementState)[0] ?? null;
+	}
+
+	applyUpdateTargets(type, existingElements, newDocument, requestElementState = null) {
+		// Resolve every XPath before moving any response nodes into the current document.
+		let updates = existingElements.map(element => this.createUpdateTarget(type, element, newDocument)).filter(Boolean);
+		updates = this.withoutTargetsDisconnectedByOuterUpdates(updates);
+		if(!updates.length) {
+			return [];
 		}
 
-		this.dispatchFluxEvent("flux:before-render", {updates: [update]});
-		this.applyUpdate(update, requestElementState);
-		this.dispatchFluxEvent("flux:after-render", {updates: [update]});
-		return update;
+		this.dispatchFluxEvent("flux:before-render", {updates});
+		updates.forEach(update => this.applyUpdate(update, requestElementState));
+		this.dispatchFluxEvent("flux:after-render", {updates});
+		return updates;
 	}
 
 	createUpdateTarget(type, existingElement, newDocument) {

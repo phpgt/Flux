@@ -105,6 +105,7 @@ export class NavigationController {
 			{
 				action: null,
 				errorPrefix: "Live update error",
+				purpose: "live",
 			},
 			onDocument,
 			false,

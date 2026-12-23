@@ -1,3 +1,321 @@
+// src/DirectiveParser.es6
+var DirectiveParser = class {
+  static parse(value = "") {
+    let tokens = [];
+    let start = 0;
+    let depth = 0;
+    let quote = null;
+    let escaped = false;
+    for (let index = 0; index < value.length; index++) {
+      let character = value[index];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (character === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (quote) {
+        if (character === quote) quote = null;
+        continue;
+      }
+      if (character === '"' || character === "'") {
+        quote = character;
+        continue;
+      }
+      if (character === "(") depth++;
+      if (character === ")" && --depth < 0) throw new SyntaxError("Unexpected closing Flux connection bracket.");
+      if (/\s/.test(character) && depth === 0) {
+        if (index > start) tokens.push(value.slice(start, index));
+        start = index + 1;
+      }
+    }
+    if (depth || quote || escaped) throw new SyntaxError("Unclosed Flux connection or quoted selector.");
+    if (start < value.length) tokens.push(value.slice(start));
+    return [...new Set(tokens)].map((token) => this.parseToken(token));
+  }
+  static parseToken(token) {
+    if (!token.startsWith("(")) return { names: [token], selector: null };
+    let separator = token.indexOf("@");
+    if (separator < 2 || !token.endsWith(")")) throw new SyntaxError(`Invalid Flux connection: ${token}`);
+    let names = [...new Set(token.slice(1, separator).split(",").map((name) => name.trim()))];
+    let selector = token.slice(separator + 1, -1).trim();
+    if (!selector || names.some((name) => !/^flux-[a-z-]+$/.test(name))) {
+      throw new SyntaxError(`Invalid Flux connection: ${token}`);
+    }
+    return { names, selector };
+  }
+  static has(element, name) {
+    return this.parse(element.dataset["flux"]).some((token) => !token.selector && token.names.includes(name));
+  }
+};
+
+// src/OfflineHandler.es6
+var OfflineHandler = class {
+  constructor(documentUpdater, logger = console) {
+    this.documentUpdater = documentUpdater;
+    this.logger = logger;
+    this.generation = 0;
+  }
+  init = (element) => {
+    if (element !== document.documentElement) {
+      throw new TypeError("The offline-ready directive belongs on html.");
+    }
+    if (!this.networkStatusStarted) {
+      this.networkStatusStarted = true;
+      this.updateNetworkStatus();
+      window.addEventListener("online", this.updateNetworkStatus);
+      window.addEventListener("offline", this.updateNetworkStatus);
+      window.addEventListener("pageshow", this.updateNetworkStatus);
+      document.addEventListener("flux:after-render", this.updateNetworkStatus);
+    }
+    if (this.started || !globalThis.isSecureContext || !navigator.serviceWorker) {
+      return;
+    }
+    this.started = true;
+    const data = element.dataset;
+    const number = (name, fallback, minimum) => {
+      const value = Number(data[name]);
+      return data[name] !== void 0 && Number.isInteger(value) && value >= minimum ? value : fallback;
+    };
+    this.config = {
+      delay: number("fluxOfflineDelay", 2e3, 0),
+      archiveInterval: number("fluxOfflineArchiveInterval", 36e5, 0),
+      refreshDelay: number("fluxOfflineRefreshDelay", 2e3, 0),
+      maxPages: number("fluxOfflineMaxPages", 200, 1),
+      maxResources: number("fluxOfflineMaxResources", 1e3, 1),
+      updates: data.fluxOfflineUpdates === "refresh" ? "refresh" : "next-visit"
+    };
+    this.scope = new URL(data.fluxOfflineScope || "/", location.origin);
+    const worker = new URL(data.fluxOfflineWorker || "/flux-sw.js", location.origin);
+    const archive = new URL(data.fluxOfflineArchive || "offline-bundle.json", this.scope);
+    if (this.scope.origin !== location.origin || worker.origin !== location.origin || archive.origin !== location.origin || !this.scope.pathname.endsWith("/") || !location.pathname.startsWith(this.scope.pathname)) {
+      this.logger.warn("Flux offline requires same-origin URLs and a scope ending in / containing this page.");
+      return;
+    }
+    worker.searchParams.set("archive", archive.href);
+    worker.searchParams.set("archiveInterval", String(this.config.archiveInterval));
+    this.registration = (async () => {
+      const existing = await navigator.serviceWorker.getRegistration(this.scope.href);
+      if (navigator.onLine === false && existing?.active && new URL(existing.active.scriptURL).pathname === worker.pathname) {
+        return existing;
+      }
+      return navigator.serviceWorker.register(worker.href, { scope: this.scope.href, updateViaCache: "none" });
+    })();
+    this.registration.catch((error) => this.logger.warn("Flux offline registration failed", error));
+    document.addEventListener("flux:before-request", (event) => {
+      if (event.detail.historyState?.action !== "clickLink") {
+        event.detail.requestOptions.cache = "no-store";
+      }
+      if (event.detail.historyState?.purpose !== "live") {
+        this.pause();
+      }
+    });
+    document.addEventListener("flux:after-render", (event) => {
+      const pollingOnly = event.detail?.updates?.length && event.detail.updates.every((update) => update.type.startsWith("live-"));
+      if (!this.refreshing && !pollingOnly) {
+        this.schedule();
+      }
+    });
+    window.addEventListener("online", this.schedule);
+    window.addEventListener("pagehide", this.pause);
+    if (document.readyState === "complete") {
+      this.schedule();
+    } else {
+      window.addEventListener("load", this.schedule, { once: true });
+    }
+  };
+  updateNetworkStatus = () => {
+    document.documentElement.dataset.fluxNetworkStatus = navigator.onLine === false ? "offline" : "online";
+  };
+  pause = () => {
+    this.generation++;
+    clearTimeout(this.timer);
+  };
+  schedule = () => {
+    this.pause();
+    const generation = this.generation;
+    const url = location.href;
+    const scheduledAt = Date.now();
+    this.timer = setTimeout(async () => {
+      try {
+        if (navigator.onLine === false) {
+          return;
+        }
+        const registration = await this.registration;
+        const worker = registration.installing || registration.waiting || !registration.active ? await this.waitForWorker(registration) : registration.active;
+        if (generation !== this.generation) {
+          return;
+        }
+        const result = await this.request(worker, { type: "flux:check", url });
+        if (generation !== this.generation || location.href !== url) {
+          return;
+        }
+        if (this.config.updates === "refresh" && result.html && result.url === url.split("#")[0]) {
+          this.refresh(result.html);
+        }
+        if (navigator.connection?.saveData || this.preloading) {
+          return;
+        }
+        this.preloading = true;
+        try {
+          await new Promise((resolve) => setTimeout(resolve, Math.max(0, scheduledAt + this.config.delay - Date.now())));
+          const bundle = await this.request(worker, { type: "flux:bundle" });
+          if (!bundle.imported) {
+            await this.spider(worker);
+          }
+        } finally {
+          this.preloading = false;
+        }
+      } catch (error) {
+        this.logger.warn("Flux offline background update unavailable", error);
+      }
+    }, this.config.refreshDelay);
+  };
+  waitForWorker(registration) {
+    return new Promise((resolve, reject) => {
+      const worker = registration.installing || registration.waiting;
+      if (!worker) {
+        reject(new Error("No Flux service worker"));
+        return;
+      }
+      const timeout = setTimeout(() => {
+        worker.removeEventListener("statechange", check);
+        reject(new Error("Flux worker activation timed out"));
+      }, 3e4);
+      const check = () => {
+        if (worker.state !== "activated" && worker.state !== "redundant") {
+          return;
+        }
+        clearTimeout(timeout);
+        worker.removeEventListener("statechange", check);
+        if (worker.state === "activated") {
+          resolve(worker);
+        } else {
+          reject(new Error("Flux worker installation failed"));
+        }
+      };
+      worker.addEventListener("statechange", check);
+      check();
+    });
+  }
+  request(worker, message) {
+    return new Promise((resolve, reject) => {
+      const channel = new MessageChannel();
+      const timeout = setTimeout(() => {
+        channel.port1.close();
+        reject(new Error("Flux worker request timed out"));
+      }, 12e4);
+      channel.port1.onmessage = (event) => {
+        clearTimeout(timeout);
+        channel.port1.close();
+        if (event.data.error) {
+          reject(new Error(event.data.error));
+        } else {
+          resolve(event.data);
+        }
+      };
+      try {
+        worker.postMessage(message, [channel.port2]);
+      } catch (error) {
+        clearTimeout(timeout);
+        channel.port1.close();
+        reject(error);
+      }
+    });
+  }
+  refresh(html) {
+    const incoming = new DOMParser().parseFromString(html, "text/html");
+    const elements = [];
+    this.refreshing = true;
+    try {
+      for (const element of document.querySelectorAll("[data-flux]")) {
+        if (!element.isConnected || !DirectiveParser.has(element, "refresh")) {
+          continue;
+        }
+        const replacement = this.documentUpdater.findMatchingElement(element, incoming);
+        if (!replacement || !DirectiveParser.has(replacement, "refresh") || element.outerHTML === replacement.outerHTML) {
+          continue;
+        }
+        elements.push(element);
+      }
+      if (elements.length) {
+        this.documentUpdater.applyUpdateTargets("outer", elements, incoming);
+      }
+    } finally {
+      this.refreshing = false;
+    }
+  }
+  async spider(worker) {
+    const queue = [];
+    const seen = /* @__PURE__ */ new Set();
+    let pages = 0;
+    const enqueue = (value, base, page = false) => {
+      try {
+        const url = new URL(value, base);
+        url.hash = "";
+        if (url.origin !== this.scope.origin || !url.pathname.startsWith(this.scope.pathname) || url.search || seen.has(url.href) || seen.size >= this.config.maxResources || page && pages >= this.config.maxPages) {
+          return;
+        }
+        seen.add(url.href);
+        if (page) {
+          pages++;
+        }
+        queue.push(url.href);
+      } catch {
+      }
+    };
+    enqueue(location.href, location.href, true);
+    while (queue.length && navigator.onLine !== false && !navigator.connection?.saveData) {
+      const url = queue.shift();
+      let result;
+      try {
+        result = await this.request(worker, { type: "flux:resource", url });
+      } catch {
+        continue;
+      }
+      const base = result.url || url;
+      const css = result.css || "";
+      if (result.html) {
+        const page = new DOMParser().parseFromString(result.html, "text/html");
+        let documentBase = base;
+        try {
+          documentBase = new URL(page.querySelector("base[href]")?.getAttribute("href") || base, base).href;
+        } catch {
+        }
+        for (const link of page.querySelectorAll("a[href]:not([download]):not([data-flux-offline-ignore])")) {
+          if (!link.rel.split(/\s+/).includes("nofollow")) {
+            enqueue(link.getAttribute("href"), documentBase, true);
+          }
+        }
+        for (const asset of page.querySelectorAll('script[src], img[src], source[src], video[src], audio[src], video[poster], link[rel~="stylesheet"][href], link[rel~="icon"][href]')) {
+          for (const attribute of ["src", "href", "poster"]) {
+            if (asset.hasAttribute(attribute)) {
+              enqueue(asset.getAttribute(attribute), documentBase);
+            }
+          }
+        }
+        for (const image of page.querySelectorAll("[srcset]")) {
+          for (const candidate of image.getAttribute("srcset").split(",")) {
+            enqueue(candidate.trim().split(/\s+/)[0], documentBase);
+          }
+        }
+        for (const style of page.querySelectorAll("style, [style]")) {
+          for (const match of (style.getAttribute("style") || style.textContent).matchAll(/url\(\s*["']?([^"')\s]+)["']?\s*\)/g)) {
+            enqueue(match[1], documentBase);
+          }
+        }
+      }
+      if (css) {
+        for (const match of css.matchAll(/url\(\s*["']?([^"')\s]+)["']?\s*\)|@import\s+["']([^"']+)["']/g)) {
+          enqueue(match[1] || match[2], base);
+        }
+      }
+    }
+  }
+};
+
 // src/DialogHandler.es6
 var DialogHandler = class {
   constructor(documentObject = globalThis.document) {
@@ -65,59 +383,6 @@ var Clock = class {
   dispose() {
     this.cancel();
     this.subscribers.clear();
-  }
-};
-
-// src/DirectiveParser.es6
-var DirectiveParser = class {
-  static parse(value = "") {
-    let tokens = [];
-    let start = 0;
-    let depth = 0;
-    let quote = null;
-    let escaped = false;
-    for (let index = 0; index < value.length; index++) {
-      let character = value[index];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (character === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (quote) {
-        if (character === quote) quote = null;
-        continue;
-      }
-      if (character === '"' || character === "'") {
-        quote = character;
-        continue;
-      }
-      if (character === "(") depth++;
-      if (character === ")" && --depth < 0) throw new SyntaxError("Unexpected closing Flux connection bracket.");
-      if (/\s/.test(character) && depth === 0) {
-        if (index > start) tokens.push(value.slice(start, index));
-        start = index + 1;
-      }
-    }
-    if (depth || quote || escaped) throw new SyntaxError("Unclosed Flux connection or quoted selector.");
-    if (start < value.length) tokens.push(value.slice(start));
-    return [...new Set(tokens)].map((token) => this.parseToken(token));
-  }
-  static parseToken(token) {
-    if (!token.startsWith("(")) return { names: [token], selector: null };
-    let separator = token.indexOf("@");
-    if (separator < 2 || !token.endsWith(")")) throw new SyntaxError(`Invalid Flux connection: ${token}`);
-    let names = [...new Set(token.slice(1, separator).split(",").map((name) => name.trim()))];
-    let selector = token.slice(separator + 1, -1).trim();
-    if (!selector || names.some((name) => !/^flux-[a-z-]+$/.test(name))) {
-      throw new SyntaxError(`Invalid Flux connection: ${token}`);
-    }
-    return { names, selector };
-  }
-  static has(element, name) {
-    return this.parse(element.dataset["flux"]).some((token) => !token.selector && token.names.includes(name));
   }
 };
 
@@ -1602,7 +1867,8 @@ var NavigationController = class {
       },
       {
         action: null,
-        errorPrefix: "Live update error"
+        errorPrefix: "Live update error",
+        purpose: "live"
       },
       onDocument,
       false
@@ -1844,14 +2110,18 @@ var DocumentUpdater = class {
     return updates;
   }
   applyUpdateTarget(type, existingElement, newDocument, requestElementState = null) {
-    let update = this.createUpdateTarget(type, existingElement, newDocument);
-    if (!update) {
-      return null;
+    return this.applyUpdateTargets(type, [existingElement], newDocument, requestElementState)[0] ?? null;
+  }
+  applyUpdateTargets(type, existingElements, newDocument, requestElementState = null) {
+    let updates = existingElements.map((element) => this.createUpdateTarget(type, element, newDocument)).filter(Boolean);
+    updates = this.withoutTargetsDisconnectedByOuterUpdates(updates);
+    if (!updates.length) {
+      return [];
     }
-    this.dispatchFluxEvent("flux:before-render", { updates: [update] });
-    this.applyUpdate(update, requestElementState);
-    this.dispatchFluxEvent("flux:after-render", { updates: [update] });
-    return update;
+    this.dispatchFluxEvent("flux:before-render", { updates });
+    updates.forEach((update) => this.applyUpdate(update, requestElementState));
+    this.dispatchFluxEvent("flux:after-render", { updates });
+    return updates;
   }
   createUpdateTarget(type, existingElement, newDocument) {
     if (!existingElement) {
@@ -1986,6 +2256,8 @@ var DocumentUpdater = class {
 
 // src/DirectiveRegistry.es6
 var DIRECTIVE_DEFINITIONS = Object.freeze({
+  "offline-ready": { handler: "offline", description: "Cache the public site for offline navigation." },
+  "refresh": { handler: "refresh", description: "Refresh this crucial element after an offline page check." },
   ...Object.fromEntries(Object.keys(CSS_SOURCES).map((name) => [name, {
     handler: "cssProperties",
     description: `Expose ${name} CSS properties.`
@@ -3650,8 +3922,12 @@ var Flux = class _Flux {
       _Flux.DEBUG
     );
     this.dialogHandler = new DialogHandler();
+    this.offlineHandler = new OfflineHandler(this.documentUpdater, this.logger);
     this.directiveRegistry = directiveRegistry ?? new DirectiveRegistry({
       autoContainer: this.initAutoContainer,
+      offline: this.offlineHandler.init,
+      refresh: () => {
+      },
       cssProperties: this.initCssProperties,
       autoSave: this.formHandler.initAutoSave,
       submitQueue: this.formHandler.initSubmitQueue,
